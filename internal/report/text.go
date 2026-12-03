@@ -18,11 +18,6 @@ type TextOptions struct {
 	Quiet    bool // only the plan and score
 }
 
-const logo = `
-   ┏━┓┏━┓┏━╸   ┏━┓┏━╸┏━┓┏┓╻
-   ┣━┛┃┓┃┃  ╺━╸┗━┓┃  ┣━┫┃┗┫
-   ╹  ┗┻┛┗━╸   ┗━┛┗━╸╹ ╹╹ ╹`
-
 // Text writes the human report.
 func Text(w io.Writer, r *model.Report, o TextOptions) {
 	width := ui.Width()
@@ -31,12 +26,11 @@ func Text(w io.Writer, r *model.Report, o TextOptions) {
 	}
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
-	if ui.Unicode {
-		p("%s\n", ui.Magenta(ui.Bold(strings.TrimPrefix(logo, "\n"))))
-	} else {
-		p("\n  %s\n", ui.Bold("PQC-SCAN"))
+	lock := "🔐 "
+	if !ui.Unicode {
+		lock = ""
 	}
-	p("   %s %s\n\n", ui.Gray("post-quantum readiness check ·"), ui.Gray("v"+r.Version))
+	p("\n  %s%s  %s\n\n", lock, ui.Magenta(ui.Bold("pqc-scan")), ui.Gray("post-quantum readiness check · v"+r.Version))
 
 	if !o.Quiet {
 		for _, t := range r.Targets {

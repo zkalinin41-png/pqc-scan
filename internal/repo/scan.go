@@ -204,7 +204,7 @@ var commentOnly = regexp.MustCompile(`^\s*(//|#|\*|/\*|--|;)`)
 
 // pqUse spots post-quantum primitives in code. A file that uses them next
 // to classical ECDH is often implementing a hybrid, so we soften those hits.
-var pqUse = regexp.MustCompile(`(?i)crypto/mlkem|mlkem768|mlkem1024|ml[-_]?kem|x[-_]?wing|ml[-_]?dsa|slh[-_]?dsa|liboqs|\boqs\.|kyber768|EVP_PKEY_ML_KEM|crypto\.encapsulate\(|MLKem\b`)
+var pqUse = regexp.MustCompile(`(?i)crypto/mlkem|mlkem\.(GenerateKey|NewEncapsulationKey|NewDecapsulationKey)|\bml_kem|ml-kem-?(512|768|1024)|\bMLKem\b|x-?wing|liboqs|\boqs\.|EVP_PKEY_ML_KEM|crypto\.(encapsulate|decapsulate)\(|kyber(512|768|1024)|@noble/post-quantum`)
 
 func scanFile(root, p string) []model.Finding {
 	data, err := os.ReadFile(p)
@@ -283,7 +283,7 @@ func scanFile(root, p string) []model.Finding {
 				Threat: threatFor(r.Usage), Title: r.Title, File: rel, Line: ln,
 				Evidence: strings.TrimSpace(trunc(line, 160)), Fix: r.Fix, FixKey: r.FixKey, Test: isTest,
 			}
-			if hasPQ && r.Usage == "kex" && f.Severity > model.Medium {
+			if hasPQ && r.Usage == "kex" && r.Algorithm == "ECDH" && f.Severity > model.Medium {
 				f.Severity = model.Medium
 				f.Title += " (file also uses PQ: may be a hybrid)"
 			}
