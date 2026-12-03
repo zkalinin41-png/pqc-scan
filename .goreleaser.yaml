@@ -1,0 +1,58 @@
+version: 2
+project_name: pqc-scan
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows, freebsd]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: freebsd
+        goarch: arm64
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [README.md, LICENSE]
+
+checksum:
+  name_template: checksums.txt
+
+dockers:
+  - image_templates: ["ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-amd64"]
+    dockerfile: Dockerfile.release
+    use: buildx
+    build_flag_templates: ["--platform=linux/amd64"]
+  - image_templates: ["ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-arm64"]
+    dockerfile: Dockerfile.release
+    use: buildx
+    goarch: arm64
+    build_flag_templates: ["--platform=linux/arm64"]
+
+docker_manifests:
+  - name_template: ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}
+    image_templates:
+      - ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-amd64
+      - ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-arm64
+  - name_template: ghcr.io/zkalinin41-png/pqc-scan:latest
+    image_templates:
+      - ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-amd64
+      - ghcr.io/zkalinin41-png/pqc-scan:{{ .Version }}-arm64
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+
+release:
+  footer: |
+    **Install:** `curl -fsSL https://raw.githubusercontent.com/zkalinin41-png/pqc-scan/main/install.sh | sh` · `go install github.com/zkalinin41-png/pqc-scan@latest` · `docker run --rm ghcr.io/zkalinin41-png/pqc-scan example.com`

@@ -1,0 +1,5 @@
+{
+  "name": "web",
+  "engines": { "node": ">=20" },
+  "dependencies": { "node-rsa": "^1.1.1", "express": "^4.19.0", "@noble/post-quantum": "^0.4.0" }
+}

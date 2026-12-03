@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  live-domains:
+    name: Live TLS probes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o pqc-scan .
+      - name: Scan well-known domains
+        env:
+          FORCE_COLOR: "1"
+          COLUMNS: "110"
+        run: ./pqc-scan cloudflare.com google.com github.com example.com
+      - name: Assert hybrid PQ on cloudflare.com
+        run: |
+          ./pqc-scan cloudflare.com --json > cf.json
+          jq -e '.targets[0].tls.hybrid_pq_negotiated == true' cf.json
+          jq -e '.targets[0].tls.negotiated_group == "X25519MLKEM768"' cf.json
+      - name: Markdown summary
+        run: ./pqc-scan cloudflare.com google.com github.com example.com --format md >> "$GITHUB_STEP_SUMMARY"
+
+  self-scan:
+    name: Scan this repo (SARIF)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o pqc-scan .
+      - run: ./pqc-scan . --exclude 'internal/repo/testdata/**' --format sarif -o pqc.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: pqc.sarif
+          category: pqc-scan

@@ -1,0 +1,67 @@
+name: pqc-scan
+description: Post-quantum readiness check for your repo and domains - hybrid ML-KEM TLS, RSA/ECDSA usage, outdated crypto deps.
+author: pqc-scan contributors
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  targets:
+    description: Space-separated targets (paths, domains, repo URLs).
+    default: "."
+  fail-on:
+    description: Fail the job if a non-test finding is at least this severe (critical, high, medium, low). Empty = never fail.
+    default: ""
+  sarif:
+    description: Write SARIF to this path (upload it with github/codeql-action/upload-sarif).
+    default: ""
+  args:
+    description: Extra arguments passed to pqc-scan (e.g. --exclude 'docs/**').
+    default: ""
+  version:
+    description: Release to use (e.g. v0.1.0). Default is the latest release.
+    default: latest
+
+outputs:
+  score:
+    description: Overall readiness score (0-100).
+    value: ${{ steps.scan.outputs.score }}
+  grade:
+    description: Overall grade (A-F).
+    value: ${{ steps.scan.outputs.grade }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install pqc-scan
+      shell: bash
+      env:
+        PQC_SCAN_VERSION: ${{ inputs.version }}
+        PQC_SCAN_INSTALL_DIR: ${{ runner.temp }}/pqc-scan-bin
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        mkdir -p "$PQC_SCAN_INSTALL_DIR"
+        sh "${{ github.action_path }}/install.sh"
+        echo "$PQC_SCAN_INSTALL_DIR" >> "$GITHUB_PATH"
+    - name: Run pqc-scan
+      id: scan
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SARIF: ${{ inputs.sarif }}
+        EXTRA: ${{ inputs.args }}
+        FORCE_COLOR: "1"
+      run: |
+        set +e
+        # shellcheck disable=SC2086
+        pqc-scan $TARGETS $EXTRA
+        pqc-scan $TARGETS $EXTRA --format md >> "$GITHUB_STEP_SUMMARY"
+        pqc-scan $TARGETS $EXTRA --json -o "$RUNNER_TEMP/pqc.json"
+        if [ -n "$SARIF" ]; then pqc-scan $TARGETS $EXTRA --format sarif -o "$SARIF"; fi
+        echo "score=$(jq -r .summary.score "$RUNNER_TEMP/pqc.json")" >> "$GITHUB_OUTPUT"
+        echo "grade=$(jq -r .summary.grade "$RUNNER_TEMP/pqc.json")" >> "$GITHUB_OUTPUT"
+        if [ -n "$FAIL_ON" ]; then
+          pqc-scan $TARGETS $EXTRA --fail-on "$FAIL_ON" -q --format json -o /dev/null
+          exit $?
+        fi
