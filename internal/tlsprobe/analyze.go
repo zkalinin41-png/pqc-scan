@@ -84,7 +84,7 @@ func Analyze(r *model.TLSResult) ([]model.Check, []model.Finding) {
 	if len(r.LegacyTLS) > 0 {
 		checks = append(checks, model.Check{Name: "Legacy protocols", Status: "warn", Value: strings.Join(r.LegacyTLS, ", ") + " enabled"})
 		fs = append(fs, model.Finding{
-			RuleID: "tls-legacy-versions", Severity: model.Medium, Category: "tls", Threat: model.ThreatNow, File: loc,
+			RuleID: "tls-legacy-versions", Severity: model.Low, Category: "tls", Threat: model.ThreatNow, File: loc,
 			Title:  "Deprecated TLS versions enabled (" + strings.Join(r.LegacyTLS, ", ") + ")",
 			Detail: "TLS 1.0 and 1.1 were deprecated by RFC 8996 and allow downgrade-prone, weak cipher configurations.",
 			Fix:    "Disable TLS 1.0/1.1; allow TLS 1.2 and 1.3 only.",

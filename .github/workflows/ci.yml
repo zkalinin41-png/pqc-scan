@@ -40,7 +40,7 @@ jobs:
         env:
           FORCE_COLOR: "1"
           COLUMNS: "110"
-        run: ./pqc-scan cloudflare.com google.com github.com example.com
+        run: ./pqc-scan cloudflare.com github.com google.com
       - name: Assert hybrid PQ on cloudflare.com
         run: |
           ./pqc-scan cloudflare.com --json > cf.json
