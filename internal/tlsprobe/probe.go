@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -183,6 +184,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 		}()
 	}
 	wg.Wait()
+	sort.Strings(res.LegacyTLS) // probes finish in any order
 	return res
 }
 
