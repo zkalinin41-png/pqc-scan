@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -40,6 +41,9 @@ type config struct {
 	noColor, color, ascii  bool
 	verbose, quiet         bool
 	insecure               bool
+	includeTests           bool
+	baseline               string
+	concurrency            int
 	maxSteps               int
 	excludes               multiFlag
 	showVersion            bool
@@ -58,7 +62,7 @@ Targets:
   -                      read targets from stdin, one per line
 
 Flags:
-  -f, --format string    text | json | sarif | md          (default "text")
+  -f, --format string    text | json | sarif | md | cbom   (default "text")
       --json             shorthand for --format json
   -o, --output file      write the report to a file instead of stdout
       --fail-on level    exit 2 if any non-test finding is at least this
@@ -66,6 +70,10 @@ Flags:
       --timeout dur      per-handshake timeout              (default 8s)
       --exclude glob     skip paths matching glob (repeatable)
       --max-steps n      steps in the fix plan             (default 8)
+      --baseline file    a previous --json report; findings already in it
+                         are marked and don't trip --fail-on
+      --include-tests    let findings in tests/fixtures trip --fail-on
+  -j, --concurrency n    targets scanned at once            (default 8)
       --insecure         don't fail on untrusted certificate chains
   -v, --verbose          list every location
   -q, --quiet            only show the plan and score
@@ -96,6 +104,11 @@ func parseArgs(args []string) (*config, []string, error) {
 	fs.Var(&c.excludes, "exclude", "")
 	fs.IntVar(&c.maxSteps, "max-steps", 8, "")
 	fs.BoolVar(&c.insecure, "insecure", false, "")
+	fs.BoolVar(&c.includeTests, "include-tests", false, "")
+	fs.StringVar(&c.baseline, "baseline", "", "")
+	for _, n := range []string{"j", "concurrency"} {
+		fs.IntVar(&c.concurrency, n, 8, "")
+	}
 	for _, n := range []string{"v", "verbose"} {
 		fs.BoolVar(&c.verbose, n, false, "")
 	}
@@ -131,9 +144,9 @@ func parseArgs(args []string) (*config, []string, error) {
 	}
 	c.format = strings.ToLower(c.format)
 	switch c.format {
-	case "text", "json", "sarif", "md", "markdown":
+	case "text", "json", "sarif", "md", "markdown", "cbom":
 	default:
-		return nil, nil, fmt.Errorf("unknown format %q (want text, json, sarif or md)", c.format)
+		return nil, nil, fmt.Errorf("unknown format %q (want text, json, sarif, md or cbom)", c.format)
 	}
 	if c.failOn != "" {
 		if _, ok := model.ParseSeverity(strings.ToLower(c.failOn)); !ok {
@@ -184,10 +197,16 @@ func run(args []string) int {
 	var wg sync.WaitGroup
 	var cleanups []string
 	var mu sync.Mutex
+	if cfg.concurrency < 1 {
+		cfg.concurrency = 1
+	}
+	sem := make(chan struct{}, cfg.concurrency)
 	for i, t := range targets {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			sp.add(t)
 			defer sp.done(t)
 			res, tmp := scanTarget(ctx, t, cfg)
@@ -205,6 +224,16 @@ func run(args []string) int {
 		os.RemoveAll(d)
 	}
 
+	if cfg.baseline != "" {
+		n, err := applyBaseline(results, cfg.baseline)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pqc-scan: baseline: %v\n", err)
+			return 1
+		}
+		if cfg.format == "text" || cfg.output != "" {
+			fmt.Fprintf(os.Stderr, "pqc-scan: %d finding(s) already in baseline %s\n", n, cfg.baseline)
+		}
+	}
 	rep := buildReport(results, cfg.maxSteps)
 
 	var out io.Writer = os.Stdout
@@ -224,6 +253,8 @@ func run(args []string) int {
 		err = report.SARIF(out, rep)
 	case "md", "markdown":
 		report.Markdown(out, rep)
+	case "cbom":
+		err = report.CBOM(out, rep)
 	default:
 		report.Text(out, rep, report.TextOptions{Verbose: cfg.verbose, Quiet: cfg.quiet})
 	}
@@ -235,19 +266,24 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "pqc-scan: wrote %s report to %s (score %d/100)\n", cfg.format, cfg.output, rep.Summary.Score)
 	}
 
-	for _, t := range results {
-		if t.Kind == "domain" && t.TLS != nil && !t.TLS.Reachable && len(results) == 1 {
-			return 1
-		}
-	}
 	if cfg.failOn != "" {
 		min, _ := model.ParseSeverity(strings.ToLower(cfg.failOn))
 		for _, t := range results {
 			for _, f := range t.Findings {
-				if !f.Good && !f.Test && f.Severity >= min && f.Severity > model.Info {
-					return 2
+				if f.Good || f.Baseline || f.Severity <= model.Info || f.Severity < min {
+					continue
 				}
+				if f.Test && !cfg.includeTests {
+					continue
+				}
+				return 2
 			}
+		}
+	}
+	// A target we could not scan is an error, not a clean result.
+	for _, t := range results {
+		if t.Verdict == "ERROR" || t.Verdict == "UNREACHABLE" {
+			return 1
 		}
 	}
 	return 0
@@ -271,7 +307,7 @@ func expandStdin(targets []string) []string {
 	return out
 }
 
-var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[\w.-]+/[\w.-]+(\.git)?/?$|^git@[\w.-]+:[\w./-]+$|\.git$`)
+var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[\w.-]+/[\w.-]+(\.git)?/?$|^git@[\w.-]+:[\w./-]+$|^https?://[^\s/]+/\S+\.git$`)
 
 func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, string) {
 	if st, err := os.Stat(t); err == nil {
@@ -279,6 +315,9 @@ func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, strin
 			return scanRepo(t, t, cfg), ""
 		}
 		return scanRepo(t, t, cfg), "" // a single file works too
+	}
+	if looksLikePath(t) {
+		return errTarget("repo", t, "no such file or directory"), ""
 	}
 	if gitURL.MatchString(t) {
 		tmp, err := os.MkdirTemp("", "pqc-scan-*")
@@ -377,4 +416,49 @@ func buildReport(targets []model.Target, maxSteps int) *model.Report {
 		r.Summary.Grade = "?"
 	}
 	return r
+}
+
+// looksLikePath catches typos in local paths so they aren't probed as hosts.
+func looksLikePath(t string) bool {
+	if strings.Contains(t, "://") || strings.HasPrefix(t, "git@") {
+		return false
+	}
+	return strings.HasPrefix(t, "/") || strings.HasPrefix(t, "./") || strings.HasPrefix(t, "../") ||
+		strings.HasPrefix(t, "~") || strings.HasPrefix(t, ".\\") || (len(t) > 2 && t[1] == ':' && (t[2] == '\\' || t[2] == '/'))
+}
+
+// applyBaseline marks findings that already appear in a previous JSON report.
+// Matching ignores line numbers so unrelated edits don't resurface old findings.
+func applyBaseline(results []model.Target, path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	var old model.Report
+	if err := json.Unmarshal(data, &old); err != nil {
+		return 0, fmt.Errorf("%s is not a pqc-scan JSON report: %v", path, err)
+	}
+	known := map[string]int{}
+	for _, t := range old.Targets {
+		for _, f := range t.Findings {
+			known[fingerprint(t.Name, f)]++
+		}
+	}
+	n := 0
+	for ti := range results {
+		for fi := range results[ti].Findings {
+			f := &results[ti].Findings[fi]
+			k := fingerprint(results[ti].Name, *f)
+			if known[k] > 0 {
+				known[k]--
+				f.Baseline = true
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+func fingerprint(target string, f model.Finding) string {
+	return strings.Join([]string{target, f.RuleID, f.File, strings.Join(strings.Fields(f.Evidence), " ")}, "\x00")
 }

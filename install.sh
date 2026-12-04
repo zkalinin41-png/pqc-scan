@@ -15,7 +15,12 @@ need() { command -v "$1" >/dev/null 2>&1 || err "needs $1"; }
 need uname; need tar
 if command -v curl >/dev/null 2>&1; then
   fetch() { curl -fsSL "$1" -o "$2"; }
-  fetch_stdout() { curl -fsSL "$1"; }
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    # avoids the anonymous API rate limit on shared CI runners
+    fetch_stdout() { curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$1"; }
+  else
+    fetch_stdout() { curl -fsSL "$1"; }
+  fi
 elif command -v wget >/dev/null 2>&1; then
   fetch() { wget -qO "$2" "$1"; }
   fetch_stdout() { wget -qO- "$1"; }
@@ -61,12 +66,29 @@ fi
 
 tar -xzf "$tmp/$file" -C "$tmp" pqc-scan
 
+on_path() { case ":$PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
+
 dir="${PQC_SCAN_INSTALL_DIR:-}"
 if [ -z "$dir" ]; then
-  if [ -w /usr/local/bin ]; then dir=/usr/local/bin
-  else dir="$HOME/.local/bin"; mkdir -p "$dir"; fi
+  if [ -w /usr/local/bin ] && on_path /usr/local/bin; then
+    dir=/usr/local/bin
+  else
+    # prefer a user directory that is already on PATH
+    for d in "$HOME/.local/bin" "$HOME/bin" "$HOME/go/bin"; do
+      if on_path "$d" && { [ -d "$d" ] || mkdir -p "$d" 2>/dev/null; } && [ -w "$d" ]; then dir="$d"; break; fi
+    done
+    [ -n "$dir" ] || { dir="$HOME/.local/bin"; mkdir -p "$dir"; }
+  fi
 fi
+mkdir -p "$dir"
 install -m 0755 "$tmp/pqc-scan" "$dir/pqc-scan" 2>/dev/null || { cp "$tmp/pqc-scan" "$dir/pqc-scan"; chmod 0755 "$dir/pqc-scan"; }
 echo "Installed pqc-scan $VERSION to $dir/pqc-scan"
-case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to your PATH to run it." ;; esac
-echo "Try: pqc-scan cloudflare.com"
+if on_path "$dir"; then
+  echo "Try: pqc-scan cloudflare.com"
+else
+  echo
+  echo "$dir is not on your PATH yet. Run it directly:"
+  echo "  $dir/pqc-scan cloudflare.com"
+  echo "or add it to PATH (then open a new shell):"
+  echo "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile"
+fi

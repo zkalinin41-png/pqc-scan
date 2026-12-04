@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,7 @@ type depCtx struct {
 	root string
 	out  []model.Finding
 	ecos map[string]bool
+	seen map[string]bool // per-scan dedup (was a racy package global)
 }
 
 func (c *depCtx) add(f model.Finding) {
@@ -52,7 +54,7 @@ func (c *depCtx) good(file, title, detail string) {
 }
 
 func scanManifests(root string, paths []string) ([]model.Finding, []string) {
-	c := &depCtx{root: root, ecos: map[string]bool{}}
+	c := &depCtx{root: root, ecos: map[string]bool{}, seen: map[string]bool{}}
 	for _, p := range paths {
 		rel := relPath(root, p)
 		if testPath.MatchString(rel) {
@@ -141,12 +143,14 @@ func eachLine(s string, fn func(n int, line string)) {
 var goDirective = regexp.MustCompile(`^\s*(go|toolchain)\s+(go)?(\d+\.\d+(\.\d+)?)`)
 
 func (c *depCtx) goMod(rel, s string) {
-	var goVer string
+	var goVer, toolVer string
 	var goLine int
 	eachLine(s, func(n int, line string) {
 		if m := goDirective.FindStringSubmatch(line); m != nil {
-			if goVer == "" || m[1] == "toolchain" {
+			if m[1] == "go" && goVer == "" {
 				goVer, goLine = m[3], n
+			} else if m[1] == "toolchain" {
+				toolVer = m[3]
 			}
 		}
 		if strings.Contains(line, "github.com/cloudflare/circl") || strings.Contains(line, "github.com/open-quantum-safe/liboqs-go") {
@@ -162,20 +166,85 @@ func (c *depCtx) goMod(rel, s string) {
 		return
 	}
 	a, b, _, _ := parseVer(goVer)
-	if less(a, b, 0, 1, 24, 0) {
-		detail := "Go before 1.23 has no post-quantum key exchange in crypto/tls."
-		if a == 1 && b == 23 {
-			detail = "Go 1.23 only offers the pre-standard X25519Kyber768Draft00, which browsers and servers have dropped."
+	if !less(a, b, 0, 1, 24, 0) {
+		c.good(rel, "go "+goVer+": X25519MLKEM768 on by default", "crypto/tls in Go 1.24+ negotiates hybrid ML-KEM unless CurvePreferences overrides it.")
+		return
+	}
+	dir := filepath.Dir(filepath.Join(c.root, filepath.FromSlash(rel)))
+	if hasMain, usesNet := goModuleInfo(dir); hasMain && usesNet {
+		// The main module's go line sets default GODEBUGs, whatever toolchain builds it:
+		// tlsmlkem changed in Go 1.24 with old value 0, so go < 1.24 keeps PQ off.
+		detail := "This module builds binaries (package main) that use TLS/HTTP. Go picks default GODEBUG settings from the main module's go line, " +
+			"and tlsmlkem defaults to 0 below go 1.24, so these binaries do not offer X25519MLKEM768 even when built with a newer toolchain."
+		if toolVer != "" {
+			detail += " The toolchain line (go" + toolVer + ") does not change that."
 		}
 		c.add(model.Finding{RuleID: "dep-go-version", Severity: model.High, Algorithm: "ECDH", Threat: model.ThreatHNDL,
 			File: rel, Line: goLine, Evidence: "go " + goVer,
-			Title:  "Go " + goVer + " lacks default hybrid PQ TLS",
-			Detail: detail + " Go 1.24+ enables X25519MLKEM768 by default and ships crypto/mlkem.",
-			Fix:    "Bump the go/toolchain directive to a supported release (1.25+) and rebuild. Every crypto/tls client and server gets X25519MLKEM768 for free.",
+			Title:  "go " + goVer + " in go.mod keeps hybrid PQ TLS off in your binaries",
+			Detail: detail,
+			Fix:    "Raise the go directive to 1.24 or later (1.25+ recommended), or set `godebug tlsmlkem=1` in go.mod, and rebuild.",
 			FixKey: "dep-go-version"})
-	} else {
-		c.good(rel, "Go "+goVer+" offers X25519MLKEM768 by default", "crypto/tls in Go 1.24+ negotiates hybrid ML-KEM unless CurvePreferences overrides it.")
+		return
 	}
+	c.add(model.Finding{RuleID: "dep-go-version-lib", Severity: model.Low, Algorithm: "ECDH", Threat: model.ThreatBlocker,
+		File: rel, Line: goLine, Evidence: "go " + goVer,
+		Title:  "Library declares go " + goVer + " (language minimum only)",
+		Detail: "For a library this is just the minimum Go version; the consuming binary's go.mod decides whether hybrid PQ TLS is on.",
+		Fix:    "Optional: raise the go directive when you next drop old Go versions. Consumers need go 1.24+ in their own go.mod.",
+		FixKey: "dep-go-version-lib"})
+}
+
+var (
+	mainRe   = regexp.MustCompile(`(?m)^package main\b`)
+	ignoreRe = regexp.MustCompile(`(?m)^//\s*(go:build|\+build)\s+ignore\b`)
+	netRe    = regexp.MustCompile(`"(crypto/tls|net/http|google\.golang\.org/grpc|golang\.org/x/net/http2)"`)
+)
+
+// goModuleInfo reports whether the module rooted at dir builds a real binary
+// (package main, not a //go:build ignore generator or an example) and whether
+// its non-test code touches TLS/HTTP at all. Nested modules are skipped.
+func goModuleInfo(dir string) (hasMain, usesNet bool) {
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p == dir {
+				return nil
+			}
+			n := d.Name()
+			if skipDirs[n] || strings.HasPrefix(n, ".") || testPath.MatchString(n+"/") {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+				return filepath.SkipDir // another module
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		head := data[:min(len(data), 8192)]
+		if ignoreRe.Match(head) {
+			return nil
+		}
+		if mainRe.Match(head) {
+			hasMain = true
+		}
+		if netRe.Match(head) {
+			usesNet = true
+		}
+		if hasMain && usesNet {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return
 }
 
 // ---------- Node ----------
@@ -299,16 +368,14 @@ func (c *depCtx) python(rel, s string) {
 	})
 }
 
-var seenPy = map[string]bool{}
-
 func (c *depCtx) pyDep(rel string, n int, name, spec, line string) {
 	key := rel + ":" + strconv.Itoa(n) + ":" + name
-	if seenPy[key] {
+	if c.seen[key] {
 		return
 	}
 	switch name {
 	case "pycrypto":
-		seenPy[key] = true
+		c.seen[key] = true
 		c.add(model.Finding{RuleID: "dep-py-pycrypto", Severity: model.High, Threat: model.ThreatNow,
 			File: rel, Line: n, Evidence: line,
 			Title:  "PyCrypto is abandoned (last release 2013)",
@@ -316,7 +383,7 @@ func (c *depCtx) pyDep(rel string, n int, name, spec, line string) {
 			Fix:    "Replace with pyca/cryptography 48+ (ML-KEM/ML-DSA with OpenSSL 3.5) or PyCryptodome as a stop-gap.",
 			FixKey: "dep-py-pycrypto"})
 	case "cryptography":
-		seenPy[key] = true
+		c.seen[key] = true
 		if spec == "" {
 			return
 		}
@@ -333,7 +400,7 @@ func (c *depCtx) pyDep(rel string, n int, name, spec, line string) {
 			c.good(rel, "pyca/cryptography "+strings.TrimLeft(spec, "=<>~! ")+" has ML-KEM / ML-DSA", "")
 		}
 	case "rsa", "ecdsa", "pycryptodome", "pycryptodomex", "python-jose", "pyelliptic", "ed25519":
-		seenPy[key] = true
+		c.seen[key] = true
 		c.add(model.Finding{RuleID: "dep-py-classical", Severity: model.Low, Algorithm: map[string]string{"rsa": "RSA", "ecdsa": "ECDSA"}[name],
 			File: rel, Line: n, Evidence: line,
 			Title:  "Classical-only crypto package: " + name,
@@ -341,7 +408,7 @@ func (c *depCtx) pyDep(rel string, n int, name, spec, line string) {
 			Fix:    "Plan a move to pyca/cryptography 48+ or liboqs-python for PQ primitives.",
 			FixKey: "lib-classical-only"})
 	case "liboqs-python", "oqs", "pqcrypto", "kyber-py", "dilithium-py", "pyoqs":
-		seenPy[key] = true
+		c.seen[key] = true
 		c.good(rel, "Post-quantum package present ("+name+")", "")
 	}
 }
@@ -434,10 +501,6 @@ func (c *depCtx) cargo(rel, s string) {
 // ---------- Docker ----------
 
 var fromRe = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s:@]+)(?::([^\s@]+))?`)
-
-type imgRule struct {
-	match func(img, tag string) (bool, string)
-}
 
 func (c *depCtx) dockerfile(rel, s string) {
 	eachLine(s, func(n int, line string) {

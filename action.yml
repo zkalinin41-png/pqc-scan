@@ -10,10 +10,13 @@ inputs:
     description: Space-separated targets (paths, domains, repo URLs).
     default: "."
   fail-on:
-    description: Fail the job if a non-test finding is at least this severe (critical, high, medium, low). Empty = never fail.
+    description: Fail the job if any current non-test finding is at least this severe (critical, high, medium, low). Combine with baseline to fail only on new ones. Empty = never fail.
     default: ""
   sarif:
     description: Write SARIF to this path (upload it with github/codeql-action/upload-sarif).
+    default: ""
+  baseline:
+    description: Path to a committed pqc-scan --json report. Findings already in it don't fail the job, so fail-on only catches new ones.
     default: ""
   args:
     description: Extra arguments passed to pqc-scan (e.g. --exclude 'docs/**').
@@ -51,9 +54,11 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         SARIF: ${{ inputs.sarif }}
         EXTRA: ${{ inputs.args }}
+        BASELINE: ${{ inputs.baseline }}
         FORCE_COLOR: "1"
       run: |
         set +e
+        if [ -n "$BASELINE" ]; then EXTRA="$EXTRA --baseline $BASELINE"; fi
         # shellcheck disable=SC2086
         pqc-scan $TARGETS $EXTRA
         pqc-scan $TARGETS $EXTRA --format md >> "$GITHUB_STEP_SUMMARY"

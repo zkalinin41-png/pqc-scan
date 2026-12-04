@@ -138,9 +138,10 @@ func gradeColor(g string) string {
 }
 
 type fgroup struct {
-	f     model.Finding
-	locs  []string
-	tests int
+	f        model.Finding
+	locs     []string
+	tests    int
+	baseline int
 }
 
 func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
@@ -152,6 +153,13 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 		}
 	}
 	header(w, t.Name, sub, width)
+	if t.Verdict == "ERROR" {
+		fmt.Fprintln(w)
+		for _, c := range t.Checks {
+			fmt.Fprintf(w, "   %s  %s\n\n", ui.Red(ui.Glyph("fail")), ui.Red("Could not scan: "+c.Value))
+		}
+		return
+	}
 	fmt.Fprintln(w)
 
 	if t.Stats != nil && len(t.Stats.ByAlgorithm) > 0 {
@@ -193,6 +201,9 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 		if f.Test {
 			g.tests++
 		}
+		if f.Baseline {
+			g.baseline++
+		}
 	}
 
 	if len(groups) == 0 {
@@ -218,6 +229,9 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 		tag := ""
 		if g.tests == len(g.locs) {
 			tag = ui.Gray(" [test]")
+		}
+		if g.baseline == len(g.locs) {
+			tag += ui.Gray(" [baseline]")
 		}
 		title := f.Title
 		left := fmt.Sprintf("   %s %s%s%s", ui.Badge(f.Severity.String()), ui.Bold(title), count, tag)
@@ -257,6 +271,15 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 
 func planBlock(w io.Writer, r *model.Report, width int) {
 	if len(r.Plan) == 0 {
+		ok := 0
+		for _, t := range r.Targets {
+			if t.Verdict != "ERROR" && t.Verdict != "UNREACHABLE" {
+				ok++
+			}
+		}
+		if ok == 0 {
+			return // nothing was scanned, so there's nothing to plan
+		}
 		header(w, "Fix this first", "", width)
 		fmt.Fprintf(w, "\n   %s  %s\n\n", ui.Green(ui.Glyph("pass")), ui.Green("Nothing urgent. You're ahead of the curve."))
 		return
@@ -299,8 +322,21 @@ func summaryLine(w io.Writer, r *model.Report) {
 			parts = append(parts, ui.SevColor(s, fmt.Sprintf("%d %s", n, s)))
 		}
 	}
+	errs := 0
+	for _, t := range r.Targets {
+		if t.Verdict == "ERROR" || t.Verdict == "UNREACHABLE" {
+			errs++
+		}
+	}
+	if errs > 0 {
+		parts = append(parts, ui.Red(fmt.Sprintf("%d target(s) could not be scanned", errs)))
+	}
 	if len(parts) == 0 {
-		parts = append(parts, ui.Green("no issues"))
+		if r.Summary.InTests > 0 {
+			parts = append(parts, ui.Green("no issues outside tests"))
+		} else {
+			parts = append(parts, ui.Green("no issues"))
+		}
 	}
 	if r.Summary.InTests > 0 {
 		parts = append(parts, ui.Gray(fmt.Sprintf("%d in tests", r.Summary.InTests)))

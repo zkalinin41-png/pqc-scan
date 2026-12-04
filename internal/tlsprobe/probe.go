@@ -175,7 +175,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 			cfg := baseConfig(host, o)
 			cfg.MinVersion, cfg.MaxVersion = v, v
 			cfg.CipherSuites = legacySuites()
-			if _, _, err := handshake(ctx, addr, cfg, o.Timeout); err == nil {
+			if st, _, err := handshake(ctx, addr, cfg, o.Timeout); err == nil && st.Version == v {
 				mu.Lock()
 				res.LegacyTLS = append(res.LegacyTLS, tls.VersionName(v))
 				mu.Unlock()
@@ -183,11 +183,6 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 		}()
 	}
 	wg.Wait()
-	if res.GroupSupport["X25519MLKEM768"] && !res.HybridPQ {
-		// Server supports it but preferred something else for a client
-		// offering both. Still counts as supported.
-		res.HybridPQ = false
-	}
 	return res
 }
 

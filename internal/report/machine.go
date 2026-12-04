@@ -38,6 +38,7 @@ func SARIF(w io.Writer, r *model.Report) error {
 	type result struct {
 		RuleID    string         `json:"ruleId"`
 		Level     string         `json:"level"`
+		Baseline  string         `json:"baselineState,omitempty"`
 		Message   msg            `json:"message"`
 		Locations []location     `json:"locations,omitempty"`
 		Props     map[string]any `json:"properties,omitempty"`
@@ -52,7 +53,7 @@ func SARIF(w io.Writer, r *model.Report) error {
 
 	rules := map[string]rule{}
 	var ruleOrder []string
-	var results []result
+	results := []result{} // SARIF requires an array, never null
 	for _, t := range r.Targets {
 		for _, f := range t.Findings {
 			if f.Good {
@@ -67,6 +68,13 @@ func SARIF(w io.Writer, r *model.Report) error {
 			}
 			res := result{RuleID: f.RuleID, Level: sarifLevel(f.Severity), Message: msg{strings.TrimSpace(f.Title + ". " + f.Detail)},
 				Props: map[string]any{"threat": f.Threat, "algorithm": f.Algorithm, "target": t.Name}}
+			if f.Test {
+				res.Level = "note" // fixtures and negative tests shouldn't raise code-scanning errors
+				res.Props["in_test_code"] = true
+			}
+			if f.Baseline {
+				res.Baseline = "unchanged"
+			}
 			if t.Kind == "repo" && f.File != "" {
 				l := location{PhysicalLocation: physLoc{ArtifactLocation: artLoc{URI: f.File}}}
 				if f.Line > 0 {
@@ -79,7 +87,7 @@ func SARIF(w io.Writer, r *model.Report) error {
 			results = append(results, res)
 		}
 	}
-	var rs []rule
+	rs := []rule{}
 	for _, id := range ruleOrder {
 		rs = append(rs, rules[id])
 	}

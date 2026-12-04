@@ -98,17 +98,54 @@ func langOf(path string) string {
 
 func (o Options) excluded(rel string) bool {
 	for _, g := range o.ExcludeGlobs {
-		if ok, _ := filepath.Match(g, rel); ok {
+		if globMatch(g, rel) {
 			return true
 		}
-		if ok, _ := filepath.Match(g, filepath.Base(rel)); ok {
-			return true
-		}
-		if strings.HasPrefix(rel, strings.TrimSuffix(g, "/**")+"/") {
+		// A pattern without a slash also matches a base name anywhere ("*.pem").
+		if !strings.Contains(g, "/") && globMatch(g, filepath.Base(rel)) {
 			return true
 		}
 	}
 	return false
+}
+
+var globCache sync.Map
+
+// globMatch matches gitignore-style globs: * and ? stay within a path segment,
+// ** crosses segments, and "dir/**" matches everything under dir.
+func globMatch(glob, path string) bool {
+	glob = strings.TrimPrefix(filepath.ToSlash(glob), "./")
+	if v, ok := globCache.Load(glob); ok {
+		return v.(*regexp.Regexp).MatchString(path)
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(glob); i++ {
+		c := glob[i]
+		switch {
+		case c == '*' && i+1 < len(glob) && glob[i+1] == '*':
+			i++
+			if i+1 < len(glob) && glob[i+1] == '/' {
+				i++
+				b.WriteString("(?:.*/)?") // "**/" = zero or more directories
+			} else {
+				b.WriteString(".*")
+			}
+		case c == '*':
+			b.WriteString("[^/]*")
+		case c == '?':
+			b.WriteString("[^/]")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString("(?:/.*)?$") // a matched directory excludes its contents
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return false
+	}
+	globCache.Store(glob, re)
+	return re.MatchString(path)
 }
 
 // Scan walks root and returns findings plus stats.
@@ -175,6 +212,8 @@ func Scan(root string, o Options) ([]model.Finding, *model.RepoStats, error) {
 	}
 	close(jobs)
 	wg.Wait()
+
+	softenHybridDirs(all)
 
 	depFindings, ecos := scanManifests(root, manifests)
 	all = append(all, depFindings...)
@@ -253,6 +292,7 @@ func scanFile(root, p string) []model.Finding {
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	ln := 0
 	perRule := map[string]int{}
+	inBlock := false
 	for sc.Scan() {
 		ln++
 		line := sc.Text()
@@ -262,6 +302,12 @@ func scanFile(root, p string) []model.Finding {
 		isConf := lang == "conf" || lang == "cfg" || lang == "sshconf" || lang == "cnf" || lang == "caddy"
 		if isConf && commentOnly.MatchString(line) {
 			continue
+		}
+		if skip, nowIn := codeComment(lang, line, inBlock); skip {
+			inBlock = nowIn
+			continue
+		} else {
+			inBlock = nowIn
 		}
 		for _, r := range rules {
 			if !r.Pattern.MatchString(line) {
@@ -283,9 +329,9 @@ func scanFile(root, p string) []model.Finding {
 				Threat: threatFor(r.Usage), Title: r.Title, File: rel, Line: ln,
 				Evidence: strings.TrimSpace(trunc(line, 160)), Fix: r.Fix, FixKey: r.FixKey, Test: isTest,
 			}
-			if hasPQ && r.Usage == "kex" && r.Algorithm == "ECDH" && f.Severity > model.Medium {
-				f.Severity = model.Medium
-				f.Title += " (file also uses PQ: may be a hybrid)"
+			if hasPQ && r.Usage == "kex" && r.Algorithm == "ECDH" && f.Severity > model.Low {
+				f.Severity = model.Low
+				f.Title += " (file also uses ML-KEM: likely the classical half of a hybrid)"
 			}
 			out = append(out, f)
 		}
@@ -325,3 +371,66 @@ func sortedKeys(m map[string]int) []string {
 }
 
 var _ = sortedKeys
+
+var (
+	slashComment = map[string]bool{"go": true, "js": true, "java": true, "kt": true, "cs": true, "rs": true, "c": true, "php": true, "swift": true}
+	hashComment  = map[string]bool{"py": true, "rb": true, "php": true}
+)
+
+// codeComment reports whether a line of source is only a comment, tracking
+// /* ... */ blocks. It does not try to parse strings; a crypto call that
+// shares a line with code is still scanned.
+func codeComment(lang, line string, inBlock bool) (skip bool, stillIn bool) {
+	t := strings.TrimSpace(line)
+	if slashComment[lang] {
+		if inBlock {
+			if i := strings.Index(t, "*/"); i >= 0 {
+				return strings.TrimSpace(t[i+2:]) == "", false
+			}
+			return true, true
+		}
+		if strings.HasPrefix(t, "//") {
+			return true, false
+		}
+		if strings.HasPrefix(t, "/*") {
+			if i := strings.Index(t[2:], "*/"); i >= 0 {
+				return strings.TrimSpace(t[i+4:]) == "", false
+			}
+			return true, true
+		}
+		if strings.HasPrefix(t, "* ") || t == "*" {
+			return true, false // javadoc-style continuation
+		}
+	}
+	if hashComment[lang] && strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "#[") {
+		return true, false
+	}
+	return false, inBlock
+}
+
+// softenHybridDirs downgrades classical ECDH hits in directories (packages)
+// that also use ML-KEM/X-Wing: there the ECDH is usually the classical half
+// of a hybrid KEM, which is exactly what you want.
+func softenHybridDirs(all []model.Finding) {
+	pqDirs := map[string]bool{}
+	for _, f := range all {
+		if f.RuleID == "pq-usage-in-code" {
+			pqDirs[pathDir(f.File)] = true
+		}
+	}
+	for i := range all {
+		f := &all[i]
+		if f.Threat == model.ThreatHNDL && f.Algorithm == "ECDH" && f.Category == "code" &&
+			f.Severity > model.Low && pqDirs[pathDir(f.File)] {
+			f.Severity = model.Low
+			f.Title += " (package also uses ML-KEM: likely the classical half of a hybrid)"
+		}
+	}
+}
+
+func pathDir(p string) string {
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		return p[:i]
+	}
+	return "."
+}

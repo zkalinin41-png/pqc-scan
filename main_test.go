@@ -109,3 +109,185 @@ func TestPlanCollapsesByFix(t *testing.T) {
 	}
 	_ = plan.Build
 }
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const fakeKey = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+
+func TestCommittedKeyGrades(t *testing.T) {
+	prod := t.TempDir()
+	writeFile(t, filepath.Join(prod, "server.key"), fakeKey)
+	tg := scanRepo(prod, "prod", &config{})
+	if tg.Grade != "F" || tg.Verdict != "NOT READY" {
+		t.Errorf("committed key: got %d %s %s, want F / NOT READY", tg.Score, tg.Grade, tg.Verdict)
+	}
+	fixture := t.TempDir()
+	writeFile(t, filepath.Join(fixture, "testdata", "server.key"), fakeKey)
+	tg = scanRepo(fixture, "fixture", &config{})
+	if tg.Verdict == "QUANTUM-READY" {
+		t.Errorf("a fixture key must not be QUANTUM-READY (score %d)", tg.Score)
+	}
+	out := filepath.Join(t.TempDir(), "r.json")
+	if code := run([]string{fixture, "--fail-on", "critical", "-f", "json", "-o", out}); code != 0 {
+		t.Errorf("test keys don't gate by default, got exit %d", code)
+	}
+	if code := run([]string{fixture, "--fail-on", "critical", "--include-tests", "-f", "json", "-o", out}); code != 2 {
+		t.Errorf("--include-tests should gate on fixture keys, got exit %d", code)
+	}
+}
+
+func TestPlanPutsKeyAboveTestNoise(t *testing.T) {
+	r := sampleReport(t)
+	keyRank, jwtRank := 0, 0
+	for _, s := range r.Plan {
+		if strings.Contains(s.Title, "private keys") {
+			keyRank = s.Rank
+		}
+		if strings.Contains(s.Title, "JWT") {
+			jwtRank = s.Rank
+		}
+	}
+	if keyRank != 1 {
+		t.Errorf("committed key should be step 1, got %d (jwt %d)", keyRank, jwtRank)
+	}
+
+	// Low findings that only occur in tests must sort after real ones.
+	targets := []model.Target{{Findings: []model.Finding{
+		{RuleID: "jwt-classical-alg", Severity: model.Low, FixKey: "code-jwt", Test: true},
+		{RuleID: "go-ecdsa", Severity: model.Low, FixKey: "code-sig"},
+	}}}
+	p := plan.Build(targets, 0)
+	if len(p) != 2 || p[0].Title == p[1].Title || !strings.Contains(p[1].Why, "test") {
+		t.Errorf("test-only low step should come last and say so: %+v", p)
+	}
+}
+
+func TestSARIFCleanTargetHasArrays(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "go.mod"), "module x\n\ngo 1.25\n")
+	out := filepath.Join(t.TempDir(), "c.sarif")
+	if code := run([]string{dir, "-f", "sarif", "-o", out}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	data, _ := os.ReadFile(out)
+	if strings.Contains(string(data), "null") {
+		t.Errorf("SARIF must not contain null arrays:\n%s", data)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []any `json:"results"`
+			Tool    struct {
+				Driver struct {
+					Rules []any `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil || doc.Runs[0].Results == nil || doc.Runs[0].Tool.Driver.Rules == nil {
+		t.Errorf("bad SARIF: %v", err)
+	}
+}
+
+func TestCBOM(t *testing.T) {
+	r := sampleReport(t)
+	var b bytes.Buffer
+	if err := report.CBOM(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		BomFormat   string `json:"bomFormat"`
+		SpecVersion string `json:"specVersion"`
+		Components  []struct {
+			Type        string `json:"type"`
+			Name        string `json:"name"`
+			CryptoProps struct {
+				AssetType string `json:"assetType"`
+				Alg       struct {
+					Primitive string `json:"primitive"`
+					Level     int    `json:"nistQuantumSecurityLevel"`
+				} `json:"algorithmProperties"`
+			} `json:"cryptoProperties"`
+			Evidence struct {
+				Occurrences []struct {
+					Location string `json:"location"`
+				} `json:"occurrences"`
+			} `json:"evidence"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.BomFormat != "CycloneDX" || doc.SpecVersion != "1.6" {
+		t.Errorf("header %s %s", doc.BomFormat, doc.SpecVersion)
+	}
+	seen := map[string]bool{}
+	for _, c := range doc.Components {
+		if c.Type != "cryptographic-asset" || len(c.Evidence.Occurrences) == 0 {
+			t.Errorf("bad component %+v", c)
+		}
+		seen[c.Name] = true
+	}
+	for _, want := range []string{"RSA", "ECDH", "ECDSA"} {
+		if !seen[want] {
+			t.Errorf("CBOM missing %s", want)
+		}
+	}
+}
+
+func TestBaseline(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.go"), "package a\nvar _ = rsa.EncryptOAEP(nil, nil, nil, nil, nil)\n")
+	base := filepath.Join(t.TempDir(), "base.json")
+	if code := run([]string{dir, "--json", "-o", base}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	out := filepath.Join(t.TempDir(), "r.json")
+	// Same code, shifted down a line: still in the baseline.
+	writeFile(t, filepath.Join(dir, "a.go"), "package a\n\nvar _ = rsa.EncryptOAEP(nil, nil, nil, nil, nil)\n")
+	if code := run([]string{dir, "--baseline", base, "--fail-on", "high", "--json", "-o", out}); code != 0 {
+		t.Errorf("baselined finding should not fail, got %d", code)
+	}
+	writeFile(t, filepath.Join(dir, "b.go"), "package a\nvar _ = rsa.DecryptOAEP(nil, nil, nil, nil, nil)\n")
+	if code := run([]string{dir, "--baseline", base, "--fail-on", "high", "--json", "-o", out}); code != 2 {
+		t.Errorf("new finding should fail, got %d", code)
+	}
+}
+
+func TestBadTargetsExitNonZero(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "r.json")
+	for _, target := range []string{"/tmp/does-not-exist-notes.git", "./no/such/dir"} {
+		if code := run([]string{target, "--json", "-o", out}); code != 1 {
+			t.Errorf("%s: want exit 1, got %d", target, code)
+		}
+		data, _ := os.ReadFile(out)
+		if strings.Contains(string(data), "git clone") {
+			t.Errorf("%s should not be cloned", target)
+		}
+	}
+}
+
+func TestMultiTargetRepoScan(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(a, "requirements.txt"), "pycrypto==2.6.1\n")
+	writeFile(t, filepath.Join(b, "requirements.txt"), "pycrypto==2.6.1\n")
+	out := filepath.Join(t.TempDir(), "r.json")
+	run([]string{a, b, "--json", "-o", out})
+	var r model.Report
+	data, _ := os.ReadFile(out)
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, tg := range r.Targets {
+		if len(tg.Findings) != 1 || tg.Findings[0].RuleID != "dep-py-pycrypto" {
+			t.Errorf("%s: %+v", tg.Name, tg.Findings)
+		}
+	}
+}

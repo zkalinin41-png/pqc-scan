@@ -17,7 +17,7 @@ type meta struct {
 // generic actions used when one plan step covers several different rules
 // (e.g. an nginx curve list and a Go tls.Config).
 var genericAction = map[string]string{
-	"config-tls-groups":  "Remove explicit curve/group lists so your TLS library's PQ-first defaults apply, or put X25519MLKEM768 first in each list (nginx: ssl_ecdh_curve, Go: tls.Config.CurvePreferences, OpenSSL: SSL_CTX_set1_groups_list).",
+	"config-tls-groups":  "Remove explicit curve/group lists so your TLS library's PQ-first defaults apply, or add X25519MLKEM768: first in nginx ssl_ecdh_curve and OpenSSL SSL_CTX_set1_groups_list (order matters there); anywhere in Go's tls.Config.CurvePreferences (Go ignores the order).",
 	"dep-go-version":     "Bump go.mod's go/toolchain directive and your golang build images to Go 1.25+ and rebuild.",
 	"dep-node-version":   "Move to Node.js 24 LTS (24.7+) in engines, .nvmrc and Docker images.",
 	"lib-classical-only": "Swap classical-only libraries for maintained ones with PQ algorithms (OpenSSL 3.5+, pyca/cryptography 48+, node:crypto on Node 24.7+, Bouncy Castle 1.79+, liboqs).",
@@ -31,7 +31,7 @@ var steps = map[string]meta{
 	"tls-prefer-hybrid":     {"Prefer X25519MLKEM768 over classical groups", "The server supports PQ but picks classical when a client offers both, so real users don't get it.", "minutes"},
 	"config-tls-groups":     {"Stop pinning classical TLS groups in config/code", "An explicit curve list silently turns off the PQ defaults your TLS library already ships.", "minutes"},
 	"config-ssh-kex":        {"Add mlkem768x25519-sha256 to SSH KexAlgorithms", "SSH sessions are as harvestable as TLS; OpenSSH 10 does this by default unless you override it.", "minutes"},
-	"dep-go-version":        {"Upgrade the Go toolchain to 1.24+", "Every crypto/tls client and server gets X25519MLKEM768 by default after a rebuild.", "hours"},
+	"dep-go-version":        {"Raise the go directive to 1.24+", "Your binaries keep hybrid PQ TLS switched off until go.mod says go 1.24 or later (and the build uses Go 1.24+).", "hours"},
 	"dep-node-version":      {"Upgrade Node.js to 24 LTS (24.7+)", "Brings OpenSSL 3.5: hybrid PQ TLS plus ML-KEM/ML-DSA in node:crypto.", "hours–days"},
 	"dep-docker-openssl":    {"Rebase containers on images with OpenSSL 3.5+", "Everything that links the system OpenSSL inherits PQ TLS from the base image.", "hours"},
 	"dep-py-pycrypto":       {"Replace abandoned PyCrypto", "Unmaintained since 2013 with known vulnerabilities, and will never get PQ algorithms.", "days"},
@@ -64,6 +64,7 @@ var threatRank = map[model.Threat]int{
 type group struct {
 	key     string
 	sev     model.Severity
+	testSev model.Severity
 	threat  model.Threat
 	count   int
 	nonTest int
@@ -92,13 +93,18 @@ func Build(targets []model.Target, max int) []model.PlanStep {
 				order = append(order, key)
 			}
 			sev := f.Severity
-			if f.Test && sev > model.Low {
-				sev-- // test-only usage is less urgent
+			if f.Test {
+				if sev > model.Low && f.RuleID != "key-private-committed" {
+					sev-- // test-only usage is less urgent (a leaked key is still a leaked key)
+				}
+				if sev > g.testSev {
+					g.testSev = sev
+				}
 			} else {
 				g.nonTest++
-			}
-			if sev > g.sev {
-				g.sev = sev
+				if sev > g.sev {
+					g.sev = sev
+				}
 			}
 			if threatRank[f.Threat] > threatRank[g.threat] {
 				g.threat = f.Threat
@@ -116,7 +122,11 @@ func Build(targets []model.Target, max int) []model.PlanStep {
 	}
 	var gs []*group
 	for _, k := range order {
-		gs = append(gs, groups[k])
+		g := groups[k]
+		if g.nonTest == 0 {
+			g.sev = g.testSev // rank real code by real findings, test-only groups by their (downgraded) test severity
+		}
+		gs = append(gs, g)
 	}
 	sort.SliceStable(gs, func(i, j int) bool {
 		a, b := gs[i], gs[j]
@@ -128,9 +138,6 @@ func Build(targets []model.Target, max int) []model.PlanStep {
 		}
 		if threatRank[a.threat] != threatRank[b.threat] {
 			return threatRank[a.threat] > threatRank[b.threat]
-		}
-		if (a.nonTest > 0) != (b.nonTest > 0) {
-			return a.nonTest > 0
 		}
 		return a.count > b.count
 	})

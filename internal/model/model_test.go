@@ -24,3 +24,12 @@ func TestScore(t *testing.T) {
 		t.Error("grade/verdict mapping")
 	}
 }
+
+func TestCriticalCeiling(t *testing.T) {
+	if s := Score([]Finding{{Severity: Critical}}); Grade(s) != "F" {
+		t.Errorf("one production critical must be F, got %d", s)
+	}
+	if s := Score([]Finding{{Severity: Critical, Test: true, RuleID: "key-private-committed"}}); s >= 90 {
+		t.Errorf("fixture private key must not reach A, got %d", s)
+	}
+}

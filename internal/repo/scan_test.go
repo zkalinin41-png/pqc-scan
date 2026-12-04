@@ -124,8 +124,8 @@ func TestDockerAndVersions(t *testing.T) {
 		{"Dockerfile", "FROM node:22-alpine3.22\n", "dep-node-version", true},
 		{"Dockerfile", "FROM node:24.8\n", "dep-node-version", false},
 		{"Dockerfile", "FROM golang:1.25 AS b\n", "dep-docker-go", false},
-		{"go.mod", "module x\ngo 1.23.4\n", "dep-go-version", true},
-		{"go.mod", "module x\ngo 1.22\ntoolchain go1.24.2\n", "dep-go-version", false},
+		{"go.mod", "module x\ngo 1.23.4\n", "dep-go-version-lib", true},
+		{"go.mod", "module x\ngo 1.25\n", "dep-go-version-lib", false},
 		{".nvmrc", "v20.11.1\n", "dep-node-version", true},
 		{"pom.xml", "<artifactId>bcprov-jdk18on</artifactId>\n<version>1.78.1</version>\n", "dep-bouncycastle", true},
 		{"build.gradle", "implementation 'org.bouncycastle:bcprov-jdk18on:1.80'\n", "dep-bouncycastle", false},
@@ -146,5 +146,123 @@ func TestDockerAndVersions(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s %q: rule %s fired=%v, want %v", c.file, c.body, c.rule, got, c.want)
 		}
+	}
+}
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rules(fs []model.Finding) map[string]int {
+	m := map[string]int{}
+	for _, f := range fs {
+		m[f.RuleID]++
+	}
+	return m
+}
+
+// Regression: a package-global dedup map made parallel scans drop findings and race.
+func TestParallelScansDontShareState(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	write(t, a, "requirements.txt", "pycrypto==2.6.1\n")
+	write(t, b, "requirements.txt", "pycrypto==2.6.1\n")
+	for i := 0; i < 20; i++ {
+		var fa, fb []model.Finding
+		done := make(chan bool)
+		go func() { fa, _, _ = Scan(a, Options{}); done <- true }()
+		go func() { fb, _, _ = Scan(b, Options{}); done <- true }()
+		<-done
+		<-done
+		if rules(fa)["dep-py-pycrypto"] != 1 || rules(fb)["dep-py-pycrypto"] != 1 {
+			t.Fatalf("iteration %d: a=%v b=%v", i, rules(fa), rules(fb))
+		}
+	}
+}
+
+func TestGoDirectiveMainVsLibrary(t *testing.T) {
+	bin := t.TempDir()
+	write(t, bin, "go.mod", "module x\n\ngo 1.22\ntoolchain go1.25.1\n")
+	write(t, bin, "cmd/x/main.go", "package main\nimport _ \"net/http\"\nfunc main(){}\n")
+	fs, _, _ := Scan(bin, Options{})
+	if rules(fs)["dep-go-version"] != 1 {
+		t.Errorf("binary module with go 1.22 should be high dep-go-version: %v", rules(fs))
+	}
+	lib := t.TempDir()
+	write(t, lib, "go.mod", "module x\n\ngo 1.21\n")
+	write(t, lib, "x.go", "package x\n")
+	fs, _, _ = Scan(lib, Options{})
+	r := rules(fs)
+	if r["dep-go-version"] != 0 || r["dep-go-version-lib"] != 1 {
+		t.Errorf("library should only get the low rule: %v", r)
+	}
+}
+
+func TestCommentsAreNotFindings(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "note.go", "package x\n// rsa.EncryptOAEP(h, r, pub, m, nil) in a comment\n/*\n rsa.EncryptOAEP(h, r, pub, m, nil)\n*/\n")
+	write(t, dir, "n.py", "# padding.OAEP(mgf=None)\n")
+	write(t, dir, "kdf.c", "int f(){\n return EVP_PKEY_derive(pctx, out, outlen);\n}\n")
+	fs, _, _ := Scan(dir, Options{})
+	for _, f := range fs {
+		t.Errorf("unexpected finding %s at %s:%d", f.RuleID, f.File, f.Line)
+	}
+	write(t, dir, "real.go", "package x\nfunc f(){ /* note */ rsa.EncryptOAEP(h, r, pub, m, nil) }\n")
+	fs, _, _ = Scan(dir, Options{})
+	if rules(fs)["go-rsa-encrypt"] != 1 {
+		t.Errorf("code after an inline comment must still be found: %v", rules(fs))
+	}
+}
+
+func TestHybridPackageIsSoftened(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "kem/hybrid/hybrid.go", "package hybrid\nimport \"crypto/mlkem\"\nvar _ = mlkem.GenerateKey768\n")
+	write(t, dir, "kem/hybrid/ckem.go", "package hybrid\nfunc f(){ k, _ := ecdh.P256().GenerateKey(nil); _ = k }\n")
+	write(t, dir, "other/x.go", "package other\nfunc f(){ k, _ := ecdh.P256().GenerateKey(nil); _ = k }\n")
+	fs, _, _ := Scan(dir, Options{})
+	for _, f := range fs {
+		if f.RuleID != "go-ecdh" {
+			continue
+		}
+		switch f.File {
+		case "kem/hybrid/ckem.go":
+			if f.Severity != model.Low {
+				t.Errorf("ECDH next to ML-KEM should be low, got %s", f.Severity)
+			}
+		case "other/x.go":
+			if f.Severity != model.High {
+				t.Errorf("standalone ECDH should stay high, got %s", f.Severity)
+			}
+		}
+	}
+}
+
+func TestGlobMatch(t *testing.T) {
+	cases := []struct {
+		glob, path string
+		want       bool
+	}{
+		{"internal/repo/testdata/**", "internal/repo/testdata/sample/a.go", true},
+		{"**/testdata/**", "a/b/testdata/x.pem", true},
+		{"**/*.pem", "certs/x.pem", true},
+		{"**/*.pem", "x.pem", true},
+		{"docs", "docs/a/b.md", true},
+		{"*.py", "py/app.py", false},
+		{"py/*.py", "py/app.py", true},
+		{"py/*.py", "py/sub/app.py", false},
+	}
+	for _, c := range cases {
+		if got := globMatch(c.glob, c.path); got != c.want {
+			t.Errorf("globMatch(%q, %q) = %v, want %v", c.glob, c.path, got, c.want)
+		}
+	}
+	if !(Options{ExcludeGlobs: []string{"*.py"}}).excluded("py/app.py") {
+		t.Error("slash-less pattern should match base names")
 	}
 }

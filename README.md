@@ -31,10 +31,11 @@ Single static binary. No dependencies, no account, no telemetry. Nothing leaves 
 
 On **2 December 2026** the U.S. Office of the National Cyber Director, NSA and CISA issued a
 [joint statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)
-urging an accelerated migration to post-quantum cryptography, and Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft, OpenAI and Oracle
+urging an accelerated migration to post-quantum cryptography, and Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle
 [backed it the same day](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography). Germany's BSI has published its national
 migration guideline, and [NIST IR 8547](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf) sets the clock: quantum-vulnerable
-public-key crypto is **deprecated after 2030 and disallowed after 2035**.
+public-key crypto is **deprecated after 2030 and disallowed after 2035**. U.S. federal systems have tighter dates:
+PQ key establishment by the end of 2030 and PQ signatures by the end of 2031.
 
 The advice everyone agrees on: **inventory your crypto, turn on hybrid key exchange first, then plan signatures.**
 Key exchange comes first because of *harvest now, decrypt later*: traffic recorded today can be decrypted once a
@@ -56,6 +57,8 @@ docker run --rm ghcr.io/zkalinin41-png/pqc-scan example.com
 docker run --rm -v "$PWD:/src" ghcr.io/zkalinin41-png/pqc-scan .
 ```
 
+The script installs to `/usr/local/bin` when that's writable, otherwise to a bin directory in your home that's already on your `PATH`
+(`~/.local/bin`, `~/bin` or `~/go/bin`), and tells you exactly what to run if none is. No `sudo` needed.
 Windows: grab the `.zip` from [Releases](https://github.com/zkalinin41-png/pqc-scan/releases).
 
 ## What it checks
@@ -83,12 +86,13 @@ Accepts `host`, `host:port` and `https://` URLs; scan many at once, or pipe a li
 | **TLS config that disables PQ** | `tls.Config.CurvePreferences` without ML-KEM, `GODEBUG=tlsmlkem=0`, Node `ecdhCurve`, OpenSSL `SSL_CTX_set1_groups_list`, nginx `ssl_ecdh_curve` / `ssl_protocols`, Apache, HAProxy, Caddy, Envoy, `openssl.cnf`, `jdk.tls.namedGroups`. |
 | **SSH** | `KexAlgorithms` without `mlkem768x25519-sha256` / `sntrup761x25519-sha512`, `ssh-dss`. |
 | **Key material** | Committed private keys (critical, exploitable today), certificates and long-lived CAs, DH params, SSH public keys. |
-| **Dependencies & runtimes** | Go < 1.24, Node.js < 24.5, pyca/cryptography < 48, PyCrypto, Bouncy Castle < 1.79, JDK < 24, the `rsa` crate, rustls with `ring` only, classical-only libraries (`node-rsa`, `jsrsasign`, `elliptic`, `python-rsa`, `ecdsa`...). |
+| **Dependencies & runtimes** | a `go` directive below 1.24 in modules that build TLS/HTTP binaries (Go's GODEBUG defaults then keep hybrid TLS off even with a new toolchain; libraries only get a low note), Node.js < 24.5, pyca/cryptography < 48, PyCrypto, Bouncy Castle < 1.79, JDK < 24, the `rsa` crate, rustls with `ring` only, classical-only libraries (`node-rsa`, `jsrsasign`, `elliptic`, `python-rsa`, `ecdsa`...). |
 | **Containers** | Base images whose system OpenSSL predates 3.5 (Debian bookworm, Ubuntu ≤ 24.04, Alpine < 3.22, EL 7/8) and old `golang`/`node` images. |
 | **Infra as code** | Terraform `tls_private_key`, cloud KMS asymmetric key specs, cert-manager key algorithms, JWT `RS256`/`ES256`. |
-| **Good signs** ✔ | ML-KEM / ML-DSA usage, PQ libraries (`@noble/post-quantum`, `liboqs`, `circl`, `ml-kem`), a Go toolchain that is PQ by default. A file that uses ML-KEM next to ECDH is treated as a likely hybrid. |
+| **Good signs** ✔ | ML-KEM / ML-DSA usage, PQ libraries (`@noble/post-quantum`, `liboqs`, `circl`, `ml-kem`), a Go toolchain that is PQ by default. ECDH in a file or package that also uses ML-KEM is treated as the classical half of a likely hybrid and drops to low. |
 
-`vendor/`, `node_modules/`, build output and similar directories are skipped. Findings in tests, fixtures and examples are marked `[test]` and weigh much less.
+`vendor/`, `node_modules/`, build output and similar directories are skipped, and so are comments. Findings in tests, fixtures and examples are marked `[test]`,
+weigh much less, are ranked after real code in the plan, and don't trip `--fail-on` unless you pass `--include-tests`.
 
 ## The "fix this first" plan
 
@@ -105,7 +109,8 @@ Each step says *why*, *what to do* (with exact config lines and versions), *effo
 
 Each target gets a 0-100 readiness score and a grade:
 **A** ≥ 90 *quantum-ready*, **B** ≥ 75, **C** ≥ 60 *partial*, **D** ≥ 40, **F** *not ready*.
-The first finding of each severity costs the most and repeats cost less, so a thousand low-severity hits don't sink you but one critical does.
+The first finding of each severity costs the most and repeats cost less, so a thousand low-severity hits don't sink you but one critical does:
+any critical finding outside tests caps the score at 39 (**F**). A private key committed even as a test fixture caps it at 89, so it can't be *quantum-ready*.
 A domain without hybrid key exchange is capped at 59: it cannot be "ready".
 
 ## Use it in CI
@@ -117,7 +122,8 @@ A domain without hybrid key exchange is capped at 59: it cannot be "ready".
 - uses: zkalinin41-png/pqc-scan@v0
   with:
     targets: ". api.example.com"
-    fail-on: high          # fail on new high/critical findings outside tests
+    fail-on: high          # fail on any high/critical finding outside tests
+    # baseline: pqc-baseline.json   # ...or only on findings that aren't in this earlier --json report
     sarif: pqc.sarif
 - uses: github/codeql-action/upload-sarif@v3
   with: { sarif_file: pqc.sarif }
@@ -126,9 +132,18 @@ A domain without hybrid key exchange is capped at 59: it cannot be "ready".
 **Anywhere else**:
 
 ```sh
-pqc-scan . --fail-on high            # exit code 2 when a non-test finding is high or worse
+pqc-scan . --fail-on high            # exit 2 when a non-test finding is high or worse; exit 1 if a target can't be scanned
 pqc-scan . --format sarif -o pqc.sarif
 pqc-scan . --format md >> "$GITHUB_STEP_SUMMARY"
+pqc-scan . --format cbom -o crypto.cdx.json   # CycloneDX 1.6 cryptography bill of materials
+```
+
+**Adopting it on a big codebase**: save today's findings once and only fail on new ones.
+Matching ignores line numbers, so moving code around doesn't break the baseline.
+
+```sh
+pqc-scan . --json -o pqc-baseline.json        # commit this
+pqc-scan . --baseline pqc-baseline.json --fail-on high
 ```
 
 ## Output formats
@@ -139,18 +154,24 @@ pqc-scan . --format md >> "$GITHUB_STEP_SUMMARY"
 | `--json` | Everything: TLS details, every finding with file/line/evidence, the plan, scores. |
 | `--format sarif` | SARIF 2.1.0 for GitHub code scanning, GitLab, Azure DevOps, IDEs. |
 | `--format md` | Markdown for PR comments and job summaries. |
+| `--format cbom` | CycloneDX 1.6 CBOM: every algorithm found, its NIST quantum security level and where it occurs. |
 
 <details>
 <summary>All flags</summary>
 
 ```
-  -f, --format string    text | json | sarif | md          (default "text")
+  -f, --format string    text | json | sarif | md | cbom   (default "text")
       --json             shorthand for --format json
   -o, --output file      write the report to a file instead of stdout
       --fail-on level    exit 2 if any non-test finding is at least this
                          severe: critical | high | medium | low
+      --include-tests    let findings in tests/fixtures trip --fail-on
+      --baseline file    mark findings already in this --json report as
+                         known; they don't trip --fail-on
       --timeout dur      per-handshake timeout              (default 8s)
-      --exclude glob     skip paths matching glob (repeatable)
+      --exclude glob     skip paths matching glob, gitignore-style, ** works
+                         (repeatable, e.g. --exclude 'internal/**/testdata/**')
+  -j, --concurrency n    targets scanned in parallel       (default 8)
       --max-steps n      steps in the fix plan             (default 8)
       --insecure         don't fail on untrusted certificate chains
   -v, --verbose          list every location

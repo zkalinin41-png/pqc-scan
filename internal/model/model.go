@@ -1,7 +1,10 @@
 // Package model holds the data types shared by every scanner and reporter.
 package model
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
 
 // Severity ranks how urgently a finding should be fixed.
 type Severity int
@@ -48,6 +51,16 @@ func ParseSeverity(s string) (Severity, bool) {
 
 func (s Severity) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
 
+// UnmarshalText lets reports be read back (e.g. as a --baseline).
+func (s *Severity) UnmarshalText(b []byte) error {
+	v, ok := ParseSeverity(string(b))
+	if !ok {
+		return fmt.Errorf("unknown severity %q", b)
+	}
+	*s = v
+	return nil
+}
+
 // Threat says which quantum attack a finding is exposed to.
 type Threat string
 
@@ -83,6 +96,7 @@ type Finding struct {
 	FixKey    string   `json:"-"` // findings with the same FixKey collapse into one plan step
 	Test      bool     `json:"in_test_code,omitempty"`
 	Good      bool     `json:"positive,omitempty"` // a good sign (PQ library present, etc.)
+	Baseline  bool     `json:"in_baseline,omitempty"`
 }
 
 // Check is a pass/fail line shown in the domain report.
@@ -202,11 +216,18 @@ func Score(findings []Finding) int {
 	seen := map[Severity]int{}
 	cost := map[Severity]int{}
 	testCost := 0
+	ceiling := 100
 	for _, f := range findings {
 		if f.Good {
 			continue
 		}
 		sev := f.Severity
+		switch {
+		case sev == Critical && !f.Test:
+			ceiling = min(ceiling, 39) // exploitable today: never better than F
+		case f.RuleID == "key-private-committed":
+			ceiling = min(ceiling, 89) // even a fixture key rules out "ready"
+		}
 		if f.Test {
 			// Test fixtures matter, but they should never sink a project:
 			// together they cost at most 10 points.
@@ -230,7 +251,7 @@ func Score(findings []Finding) int {
 		}
 		total += c
 	}
-	score := 100 - total
+	score := min(100-total, ceiling)
 	if score < 0 {
 		score = 0
 	}
