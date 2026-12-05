@@ -123,7 +123,7 @@ func secSeverity(s model.Severity) string {
 // Markdown is handy for PR comments and $GITHUB_STEP_SUMMARY.
 func Markdown(w io.Writer, r *model.Report) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
-	p("## 🔐 pqc-scan: post-quantum readiness\n\n")
+	p("## pqc-scan: post-quantum readiness\n\n")
 	p("**Overall: %s (%d/100)**", r.Summary.Grade, r.Summary.Score)
 	for _, s := range []string{"critical", "high", "medium", "low"} {
 		if n := r.Summary.BySeverity[s]; n > 0 {
@@ -138,11 +138,11 @@ func Markdown(w io.Writer, r *model.Report) {
 		if t.Kind == "domain" && len(t.Checks) > 0 {
 			p("\n### %s\n\n| Check | Result |\n|---|---|\n", t.Name)
 			for _, c := range t.Checks {
-				icon := map[string]string{"pass": "✅", "fail": "❌", "warn": "⚠️"}[c.Status]
-				if icon == "" {
-					icon = "➖"
+				label := map[string]string{"pass": "PASS", "fail": "FAIL", "warn": "WARN"}[c.Status]
+				if label == "" {
+					label = "INFO"
 				}
-				p("| %s %s | %s |\n", icon, strings.TrimSpace(c.Name), c.Value)
+				p("| %s %s | %s |\n", label, strings.TrimSpace(c.Name), c.Value)
 			}
 		}
 	}

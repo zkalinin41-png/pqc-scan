@@ -159,6 +159,11 @@ func Scan(root string, o Options) ([]model.Finding, *model.RepoStats, error) {
 
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// A root we cannot read is a failed scan. A single unreadable
+			// subdirectory is skipped so one locked folder does not hide the rest.
+			if p == root {
+				return err
+			}
 			return nil
 		}
 		rel, _ := filepath.Rel(root, p)

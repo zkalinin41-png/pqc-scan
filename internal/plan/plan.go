@@ -45,6 +45,7 @@ var steps = map[string]meta{
 	"tls-disable-legacy":    {"Disable TLS 1.0/1.1", "Deprecated protocols weaken the whole endpoint.", "minutes"},
 	"cert-renew":            {"Renew expiring certificates", "Outages and warnings today.", "minutes"},
 	"cert-chain":            {"Fix the certificate chain", "Clients that verify will fail.", "minutes"},
+	"cert-chrome-p256-ca":   {"Replace chains that use an ECDSA P-256 CA", "From 15 March 2027, Chrome 164+ rejects TLS chains to a Chrome Root Store root that include an ECDSA P-256 CA key. Leaf keys are not part of that block.", "hours"},
 	"cert-weak":             {"Replace weak RSA certificates", "Under 2048 bits is breakable classically.", "hours"},
 	"code-dsa":              {"Remove DSA", "Withdrawn by FIPS 186-5 and removed from OpenSSH 10.", "hours"},
 	"config-kms":            {"Use ML-DSA key specs for new KMS signing keys", "Long-lived signing keys should be the first signatures to migrate.", "days"},

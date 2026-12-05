@@ -1,6 +1,8 @@
 package repo
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -73,6 +75,16 @@ func scanPEM(rel string, data []byte, isTest bool) []model.Finding {
 				Fix:    "Inventory where this certificate is trusted; plan ML-DSA or composite replacements for long-lived CAs first.",
 				FixKey: "cert-longlived",
 			})
+			if c.IsCA && isP256Cert(c) {
+				out = append(out, model.Finding{
+					RuleID: "cert-chrome-p256-ca", Severity: model.High, Category: "certificate", Algorithm: "ECDSA",
+					Threat: model.ThreatForgery, File: rel, Line: ln, Test: isTest,
+					Title:  "CA certificate uses an ECDSA P-256 key",
+					Detail: fmt.Sprintf("CA certificate %s uses ECDSA P-256. Starting 00:00 UTC on 15 March 2027, Chrome 164 and later reject TLS certificates that chain to a Chrome Root Store root when any CA in the chain has an ECDSA P-256 key. Leaf keys are not part of that block. A private CA that is not in the Chrome Root Store is outside that program. Sources: Chrome Root Program notice (3 Dec 2026) and the Chrome Security blog of the same day.", c.Subject.CommonName),
+					Fix:    "Reissue from a CA whose chain contains no ECDSA P-256 key (Chrome recommends P-384, or RSA of at least 3072 bits) before 15 March 2027. https://blog.google/security/keeping-https-connections-safe-in-chrome/",
+					FixKey: "cert-chrome-p256-ca",
+				})
+			}
 		case kind == "DH PARAMETERS":
 			out = append(out, model.Finding{
 				RuleID: "key-dhparams", Severity: model.Medium, Category: "config", Algorithm: "DH",
@@ -125,6 +137,11 @@ func algSuffix(a string) string {
 		return ""
 	}
 	return " (" + normAlg(a) + ")"
+}
+
+func isP256Cert(c *x509.Certificate) bool {
+	pub, ok := c.PublicKey.(*ecdsa.PublicKey)
+	return ok && pub != nil && pub.Curve == elliptic.P256()
 }
 
 func normAlg(a string) string {

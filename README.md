@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔐 pqc-scan
+# pqc-scan
 
 **A one-command post-quantum readiness check for domains and code.**
 
@@ -73,8 +73,13 @@ Windows: grab the `.zip` from [Releases](https://github.com/zkalinin41-png/pqc-s
 | TLS 1.3 available | Hybrid groups only exist in TLS 1.3. |
 | Legacy TLS 1.0 / 1.1 | Deprecated by RFC 8996. |
 | Certificate | Key type and size, signature algorithm, issuer, expiry, chain trust. |
+| **ECDSA P-256 CA chain** | Flags a CA certificate (not the leaf) in the served chain, or in a chain that verifies to a local trust anchor, when that CA key is ECDSA P-256. From 00:00 UTC on 15 March 2027, Chrome 164 and later reject TLS certificates that chain to a Chrome Root Store root if any CA in the chain uses P-256. Leaf keys are not part of the block. [Chrome Root Program notice](https://groups.google.com/a/ccadb.org/g/public/c/E4M_IG6VT_o) (3 Dec 2026) and the [Chrome Security blog](https://blog.google/security/keeping-https-connections-safe-in-chrome/). |
 
 Accepts `host`, `host:port` and `https://` URLs; scan many at once, or pipe a list with `-`.
+
+A failed probe names the cause: DNS (including a resolver timeout), a connection timeout, a refused port, an IPv6 address this machine cannot route, a port outside 1-65535, or a TLS handshake that did not complete. Each message includes a hint. JSON reports the same distinction as `error_kind` on the target and under `tls`.
+
+A `github.com/org/repo` target that cannot be cloned is reported separately for a missing `git`, a DNS failure, a network failure, an authentication request, or a repository that was not found. GitHub and GitLab use "not found" for a private repository when you are not authenticated, and the message says so. Pass a local checkout to scan a private repo. Nothing is prompted for and no credential is read.
 
 ### Repo mode: `pqc-scan ./path`
 
@@ -85,11 +90,11 @@ Accepts `host`, `host:port` and `https://` URLs; scan many at once, or pipe a li
 | **Code** | RSA encryption, (EC)DH / X25519 key agreement, RSA/ECDSA/EdDSA signatures and key generation in **Go, Python, JavaScript/TypeScript, Java/Kotlin, C#, Rust, C/C++, Ruby, PHP, Swift**. Encryption and key agreement are ranked above signatures. |
 | **TLS config that disables PQ** | `tls.Config.CurvePreferences` without ML-KEM, `GODEBUG=tlsmlkem=0`, Node `ecdhCurve`, OpenSSL `SSL_CTX_set1_groups_list`, nginx `ssl_ecdh_curve` / `ssl_protocols`, Apache, HAProxy, Caddy, Envoy, `openssl.cnf`, `jdk.tls.namedGroups`. |
 | **SSH** | `KexAlgorithms` without `mlkem768x25519-sha256` / `sntrup761x25519-sha512`, `ssh-dss`. |
-| **Key material** | Committed private keys (critical, exploitable today), certificates and long-lived CAs, DH params, SSH public keys. |
+| **Key material** | Committed private keys (critical, exploitable today), certificates and long-lived CAs, DH params, SSH public keys. A committed CA certificate with an ECDSA P-256 key is flagged for the Chrome policy above. |
 | **Dependencies & runtimes** | a `go` directive below 1.24 in modules that build TLS/HTTP binaries (Go's GODEBUG defaults then keep hybrid TLS off even with a new toolchain; libraries only get a low note), Node.js < 24.5, pyca/cryptography < 48, PyCrypto, Bouncy Castle < 1.79, JDK < 24, the `rsa` crate, rustls with `ring` only, classical-only libraries (`node-rsa`, `jsrsasign`, `elliptic`, `python-rsa`, `ecdsa`...). |
 | **Containers** | Base images whose system OpenSSL predates 3.5 (Debian bookworm, Ubuntu ≤ 24.04, Alpine < 3.22, EL 7/8) and old `golang`/`node` images. |
 | **Infra as code** | Terraform `tls_private_key`, cloud KMS asymmetric key specs, cert-manager key algorithms, JWT `RS256`/`ES256`. |
-| **Good signs** ✔ | ML-KEM / ML-DSA usage, PQ libraries (`@noble/post-quantum`, `liboqs`, `circl`, `ml-kem`), a Go toolchain that is PQ by default. ECDH in a file or package that also uses ML-KEM is treated as the classical half of a likely hybrid and drops to low. |
+| **Good signs** | ML-KEM / ML-DSA usage, PQ libraries (`@noble/post-quantum`, `liboqs`, `circl`, `ml-kem`), a Go toolchain that is PQ by default. ECDH in a file or package that also uses ML-KEM is treated as the classical half of a likely hybrid and drops to low. |
 
 `vendor/`, `node_modules/`, build output and similar directories are skipped, and so are comments. Findings in tests, fixtures and examples are marked `[test]`,
 weigh much less, are ranked after real code in the plan, and don't trip `--fail-on` unless you pass `--include-tests`.
@@ -213,6 +218,7 @@ No. Repo scans run locally. A `github.com/org/repo` target is shallow-cloned to 
 * [Joint statement from ONCD, NSA and CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) (Dec 2026)
 * [BSI: quantum technologies and post-quantum cryptography](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Informationen-und-Empfehlungen/Quantentechnologien-und-Post-Quanten-Kryptografie/quantentechnologien-und-post-quanten-kryptografie.html)
 * [OpenSSL 3.5 release notes](https://openssl-library.org/news/openssl-3.5-notes) (ML-KEM, X25519MLKEM768 default keyshare)
+* [Chrome Root Program notice](https://groups.google.com/a/ccadb.org/g/public/c/E4M_IG6VT_o) (3 Dec 2026): Chrome 164+ will reject chains to a Chrome Root Store root that include an ECDSA P-256 CA key, from 15 March 2027. [Chrome Security blog](https://blog.google/security/keeping-https-connections-safe-in-chrome/) (same day).
 
 ## Contributing
 

@@ -2,9 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -78,11 +83,17 @@ func TestReportsRender(t *testing.T) {
 	if !strings.Contains(b.String(), "Fix this first") {
 		t.Error("markdown missing plan")
 	}
+	if strings.Contains(b.String(), "🔐") || strings.Contains(b.String(), "✅") || strings.Contains(b.String(), "❌") || strings.Contains(b.String(), "⚠️") {
+		t.Error("markdown report still has an emoji")
+	}
 
 	b.Reset()
 	report.Text(&b, r, report.TextOptions{})
 	if !strings.Contains(b.String(), "Fix this first") || !strings.Contains(b.String(), "Private key committed") {
 		t.Error("text output missing content")
+	}
+	if strings.Contains(b.String(), "🔐") {
+		t.Error("text report still has an emoji")
 	}
 }
 
@@ -271,6 +282,113 @@ func TestBadTargetsExitNonZero(t *testing.T) {
 		if strings.Contains(string(data), "git clone") {
 			t.Errorf("%s should not be cloned", target)
 		}
+	}
+}
+
+func TestExplainCloneDistinct(t *testing.T) {
+	cases := []struct {
+		out, kind, want, not string
+	}{
+		{"fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com", "clone-dns", "DNS lookup failed", "repository was not found"},
+		{"fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443: Connection refused", "clone-network", "could not be reached", "DNS lookup failed"},
+		{"fatal: could not read Username for 'https://github.com': terminal prompts disabled", "clone-auth", "requires credentials", "repository was not found"},
+		{"fatal: Authentication failed for 'https://github.com/a/private/'", "clone-auth", "requires credentials", "DNS lookup failed"},
+		{"fatal: repository 'https://github.com/a/b.git/' not found", "clone-not-found", "repository was not found", "DNS lookup failed"},
+		{"fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 404", "clone-not-found", "private", "DNS lookup failed"},
+	}
+	for _, c := range cases {
+		msg, kind := explainClone(c.out, errors.New("exit status 128"))
+		if kind != c.kind || !strings.Contains(msg, c.want) || strings.Contains(msg, c.not) {
+			t.Errorf("out %q:\n  kind %s (want %s)\n  msg %s", c.out, kind, c.kind, msg)
+		}
+	}
+	msg, kind := explainClone("", &exec.Error{Name: "git", Err: exec.ErrNotFound})
+	if kind != "clone-git" || !strings.Contains(msg, "not installed") {
+		t.Fatalf("missing git: %s %s", kind, msg)
+	}
+	msg, kind = explainClone("fatal: repository 'https://github.com/a/b.git/' not found", context.Canceled)
+	if kind != "clone-interrupted" || strings.Contains(msg, "repository was not found") {
+		t.Fatalf("cancel must not be reported as a missing repo: %s %s", kind, msg)
+	}
+	msg, kind = explainClone("", errors.New("exit status 128"))
+	if kind != "clone-failed" || !strings.Contains(msg, "no reason") {
+		t.Fatalf("empty git output: %s %s", kind, msg)
+	}
+}
+
+func TestCloneUsesClassifier(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git")
+	script := "#!/bin/sh\necho \"$GIT_FAIL\" >&2\nexit 128\n"
+	if runtime.GOOS == "windows" {
+		path = filepath.Join(dir, "git.bat")
+		script = "@echo off\r\necho %GIT_FAIL% 1>&2\r\nexit /b 128\r\n"
+	}
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sep := ":"
+	if runtime.GOOS == "windows" {
+		sep = ";"
+	}
+	t.Setenv("PATH", dir+sep+os.Getenv("PATH"))
+	t.Setenv("GIT_FAIL", "fatal: repository 'https://github.com/a/b.git/' not found")
+	res, tmp := scanTarget(context.Background(), "github.com/a/b", &config{})
+	if tmp != "" {
+		t.Cleanup(func() { os.RemoveAll(tmp) })
+	}
+	if res.Verdict != "ERROR" || res.ErrorKind != "clone-not-found" {
+		t.Fatalf("kind %s verdict %s msg %v", res.ErrorKind, res.Verdict, res.Checks)
+	}
+	if strings.Contains(res.Checks[0].Value, "DNS lookup failed") {
+		t.Fatal(res.Checks[0].Value)
+	}
+}
+
+func TestUnwritableOutput(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.go"), "package a\n")
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+	code := run([]string{dir, "--json", "-o", dir})
+	w.Close()
+	os.Stderr = old
+	buf, _ := io.ReadAll(r)
+	if code != 1 || !strings.Contains(string(buf), "cannot write") || !strings.Contains(string(buf), "Hint:") {
+		t.Fatalf("code %d stderr %s", code, buf)
+	}
+
+	missing := filepath.Join(t.TempDir(), "no-such-parent", "out.json")
+	r, w, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	code = run([]string{dir, "--json", "-o", missing})
+	w.Close()
+	os.Stderr = old
+	buf, _ = io.ReadAll(r)
+	if code != 1 || !strings.Contains(string(buf), "cannot write") {
+		t.Fatalf("missing parent: code %d stderr %s", code, buf)
+	}
+}
+
+func TestInvalidPortExit(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "r.json")
+	if code := run([]string{"example.com:70000", "--json", "-o", out}); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "65535") || !strings.Contains(string(data), `"error_kind": "port"`) {
+		t.Fatalf("bad port report: %s", data)
 	}
 }
 

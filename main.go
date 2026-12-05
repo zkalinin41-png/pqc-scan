@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -240,7 +241,7 @@ func run(args []string) int {
 	if cfg.output != "" {
 		f, err := os.Create(cfg.output)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "pqc-scan: %v\n", err)
+			fmt.Fprintf(os.Stderr, "pqc-scan: cannot write the report to %s: %v\nHint: the output must be a writable file. A directory, a missing parent folder, or a permissions error all fail this way.\n", cfg.output, err)
 			return 1
 		}
 		defer f.Close()
@@ -259,7 +260,7 @@ func run(args []string) int {
 		report.Text(out, rep, report.TextOptions{Verbose: cfg.verbose, Quiet: cfg.quiet})
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "pqc-scan: %v\n", err)
+		fmt.Fprintf(os.Stderr, "pqc-scan: writing the report failed: %v\nHint: check that the output file is still writable.\n", err)
 		return 1
 	}
 	if cfg.output != "" && cfg.format != "text" {
@@ -317,12 +318,12 @@ func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, strin
 		return scanRepo(t, t, cfg), "" // a single file works too
 	}
 	if looksLikePath(t) {
-		return errTarget("repo", t, "no such file or directory"), ""
+		return errTarget("repo", t, "no such file or directory: "+t+". Check the path, or pass a domain or a git URL.", "path"), ""
 	}
 	if gitURL.MatchString(t) {
 		tmp, err := os.MkdirTemp("", "pqc-scan-*")
 		if err != nil {
-			return errTarget("repo", t, err.Error()), ""
+			return errTarget("repo", t, "could not create a temporary directory for the clone: "+err.Error()+". Check that the temp directory is writable.", "clone-temp"), ""
 		}
 		url := t
 		if !strings.Contains(url, "://") && !strings.HasPrefix(url, "git@") {
@@ -331,22 +332,70 @@ func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, strin
 		cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--quiet", url, filepath.Join(tmp, "src"))
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return errTarget("repo", t, "git clone failed: "+strings.TrimSpace(string(out))), tmp
+			msg, kind := explainClone(string(out), err)
+			return errTarget("repo", t, msg, kind), tmp
 		}
 		return scanRepo(filepath.Join(tmp, "src"), t, cfg), tmp
 	}
 	return scanDomain(ctx, t, cfg), ""
 }
 
-func errTarget(kind, name, msg string) model.Target {
-	return model.Target{Kind: kind, Name: name, Score: 0, Grade: "?", Verdict: "ERROR",
+// explainClone distinguishes a bad URL, a private repo, DNS, and other
+// network failures. GitHub and GitLab answer an unauthenticated request for
+// a private repository with "not found", so that case says so instead of
+// blaming the URL alone.
+func explainClone(out string, err error) (string, string) {
+	text := strings.TrimSpace(out)
+	low := strings.ToLower(text + "\n" + err.Error())
+	var ee *exec.Error
+	if errors.As(err, &ee) && errors.Is(ee.Err, exec.ErrNotFound) {
+		return "git is not installed, so the repository could not be cloned. Install git, or pass a local checkout instead.", "clone-git"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "git clone was interrupted. Re-run the scan when you want it to finish.", "clone-interrupted"
+	}
+	hint := func(msg, kind string) (string, string) {
+		if line := firstLine(text); line != "" {
+			msg += " Git said: " + line
+		}
+		return msg, kind
+	}
+	switch {
+	case strings.Contains(low, "could not resolve host") || strings.Contains(low, "could not resolve hostname") || strings.Contains(low, "no such host") || strings.Contains(low, "name or service not known") || strings.Contains(low, "temporary failure in name resolution") || strings.Contains(low, "nodename nor servname"):
+		return hint("DNS lookup failed for the git host. Check the hostname for a typo and that this machine can resolve it, then retry.", "clone-dns")
+	case strings.Contains(low, "could not read username") || strings.Contains(low, "terminal prompts disabled") || strings.Contains(low, "authentication failed") || strings.Contains(low, "permission denied (publickey)") || strings.Contains(low, "access denied") || strings.Contains(low, "invalid username or password") || strings.Contains(low, "error: 401") || strings.Contains(low, "error: 403"):
+		return hint("the repository requires credentials (it is private, or the URL needs an account). pqc-scan does not prompt or read secrets. Clone it yourself with SSH or a credential helper and scan the local path.", "clone-auth")
+	case strings.Contains(low, "not found") || strings.Contains(low, "does not exist") || strings.Contains(low, "error: 404"):
+		return hint("the repository was not found. Check the URL for a typo. GitHub and GitLab also say \"not found\" for a private repository when you are not authenticated, so it may be private: clone it locally and scan that path.", "clone-not-found")
+	case strings.Contains(low, "connection timed out") || strings.Contains(low, "operation timed out") || strings.Contains(low, "failed to connect") || strings.Contains(low, "connection refused") || strings.Contains(low, "network is unreachable") || strings.Contains(low, "no route to host") || strings.Contains(low, "connection reset") || strings.Contains(low, "connection closed"):
+		return hint("the git host could not be reached (network error). Check your connection, firewall, and that the host accepts git on this URL, then retry.", "clone-network")
+	}
+	if text == "" {
+		return "git clone failed and git printed no reason (" + err.Error() + "). Check the URL and that git can reach the host.", "clone-failed"
+	}
+	return "git clone failed: " + firstLine(text) + ". Check the URL, credentials, and network.", "clone-failed"
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
+}
+
+func errTarget(kind, name, msg, errorKind string) model.Target {
+	return model.Target{Kind: kind, Name: name, Score: 0, Grade: "?", Verdict: "ERROR", ErrorKind: errorKind,
 		Checks: []model.Check{{Name: "Error", Status: "fail", Value: msg}}, Findings: []model.Finding{}}
 }
 
 func scanRepo(path, name string, cfg *config) model.Target {
 	fs, stats, err := repo.Scan(path, repo.Options{ExcludeGlobs: cfg.excludes})
 	if err != nil {
-		return errTarget("repo", name, err.Error())
+		return errTarget("repo", name, "could not read "+name+": "+err.Error()+". Check that the path is readable.", "repo")
 	}
 	if fs == nil {
 		fs = []model.Finding{}
@@ -358,7 +407,11 @@ func scanRepo(path, name string, cfg *config) model.Target {
 func scanDomain(ctx context.Context, t string, cfg *config) model.Target {
 	host, port, err := tlsprobe.ParseTarget(t)
 	if err != nil {
-		return errTarget("domain", t, err.Error())
+		kind := "target"
+		if strings.Contains(err.Error(), "invalid port") {
+			kind = "port"
+		}
+		return errTarget("domain", t, err.Error(), kind)
 	}
 	res := tlsprobe.Probe(ctx, host, port, tlsprobe.Options{Timeout: cfg.timeout, Insecure: cfg.insecure})
 	checks, fs := tlsprobe.Analyze(res)
@@ -369,6 +422,7 @@ func scanDomain(ctx context.Context, t string, cfg *config) model.Target {
 	tg := model.Target{Kind: "domain", Name: host + ":" + port, Checks: checks, TLS: res, Findings: fs}
 	if !res.Reachable {
 		tg.Score, tg.Grade, tg.Verdict = 0, "?", "UNREACHABLE"
+		tg.ErrorKind = res.ErrorKind
 		return tg
 	}
 	tg.Score = model.Score(fs)
@@ -432,11 +486,11 @@ func looksLikePath(t string) bool {
 func applyBaseline(results []model.Target, path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("cannot read %s: %v. Pass a JSON report previously written with --json.", path, err)
 	}
 	var old model.Report
 	if err := json.Unmarshal(data, &old); err != nil {
-		return 0, fmt.Errorf("%s is not a pqc-scan JSON report: %v", path, err)
+		return 0, fmt.Errorf("%s is not a pqc-scan JSON report: %v. Pass a file previously written with --json.", path, err)
 	}
 	known := map[string]int{}
 	for _, t := range old.Targets {

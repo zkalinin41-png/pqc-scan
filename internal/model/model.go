@@ -125,6 +125,7 @@ type TLSResult struct {
 	Address         string          `json:"address,omitempty"`
 	Reachable       bool            `json:"reachable"`
 	Error           string          `json:"error,omitempty"`
+	ErrorKind       string          `json:"error_kind,omitempty"` // dns, dns-timeout, timeout, refused, tls, ipv6, network, port
 	TLSVersion      string          `json:"tls_version,omitempty"`
 	CipherSuite     string          `json:"cipher_suite,omitempty"`
 	NegotiatedGroup string          `json:"negotiated_group,omitempty"`
@@ -133,20 +134,22 @@ type TLSResult struct {
 	LegacyTLS       []string        `json:"legacy_versions_enabled,omitempty"`
 	ALPN            string          `json:"alpn,omitempty"`
 	Chain           []CertInfo      `json:"certificate_chain,omitempty"`
+	P256CAs         []string        `json:"p256_ca_subjects,omitempty"` // CA certs (not the leaf) with an ECDSA P-256 key
 	HandshakeMillis int64           `json:"handshake_ms,omitempty"`
 }
 
 // Target is one scanned thing: a domain or a directory.
 type Target struct {
-	Kind     string     `json:"kind"` // domain | repo
-	Name     string     `json:"name"`
-	Score    int        `json:"score"`
-	Grade    string     `json:"grade"`
-	Verdict  string     `json:"verdict"`
-	Checks   []Check    `json:"checks,omitempty"`
-	TLS      *TLSResult `json:"tls,omitempty"`
-	Stats    *RepoStats `json:"repo_stats,omitempty"`
-	Findings []Finding  `json:"findings"`
+	Kind      string     `json:"kind"` // domain | repo
+	Name      string     `json:"name"`
+	ErrorKind string     `json:"error_kind,omitempty"` // why a target could not be scanned
+	Score     int        `json:"score"`
+	Grade     string     `json:"grade"`
+	Verdict   string     `json:"verdict"`
+	Checks    []Check    `json:"checks,omitempty"`
+	TLS       *TLSResult `json:"tls,omitempty"`
+	Stats     *RepoStats `json:"repo_stats,omitempty"`
+	Findings  []Finding  `json:"findings"`
 }
 
 // RepoStats summarises a repository scan.

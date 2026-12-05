@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Clone failures now say which of DNS, the network, authentication, or a missing repository (a bad URL, or a private repo that answers "not found") went wrong, and what to do. A missing `git` binary is its own error.
+- Domain probes distinguish DNS failure, DNS timeout, connection timeout, connection refused, an IPv6 address with no route, an invalid port, and a TLS handshake that did not complete. `error_kind` is set on the JSON target.
+- Certificate chains that include an ECDSA P-256 CA key are flagged. From 15 March 2027, Chrome 164+ rejects chains to a Chrome Root Store root that include such a CA. Leaf P-256 keys are not flagged for that policy. Sources: the Chrome Root Program notice and the Chrome Security blog, both 3 Dec 2026.
+- Removed emoji from the README and from text and Markdown reports.
+
 ## v0.2.0 (2026-12-04)
 
 Accuracy and CI fixes from an external code review.
