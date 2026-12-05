@@ -37,3 +37,7 @@ The README title and text/Markdown reports do not use emoji. Terminal glyphs in 
 ## D9. Demo needs no credentials
 
 `go run . internal/repo/testdata/sample` is the offline demo. Live domain probes are optional and use only the TLS handshakes the user asked for.
+
+## D10. Memory stays small
+
+`AGENTS.md` is about 100 lines. `WORKLOG.md` keeps the last 3 to 5 milestones, about 60 lines, as brief diffs. Older entries move to `archive/`, which is never auto-loaded. After compaction, read `AGENTS.md` and the head of the work log first. No logs or code in these files.
