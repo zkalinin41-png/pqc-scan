@@ -297,7 +297,7 @@ func simplifyErr(err error) (string, string) {
 		return "connection timed out before the TLS handshake finished. The host may be down, filtered, or not accepting connections on this port.", "timeout"
 	case strings.Contains(low, "no such host") || strings.Contains(low, "name or service not known") || strings.Contains(low, "temporary failure in name resolution") || strings.Contains(low, "server misbehaving"):
 		return "DNS lookup failed: no such host. Check the name for a typo and that DNS works from this machine.", "dns"
-	case strings.Contains(low, "connection refused"):
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "actively refused"):
 		return "connection refused. Nothing is accepting connections on this host and port. Check the port (443 is the default).", "refused"
 	case ipv6Addr.MatchString(s) && (strings.Contains(low, "network is unreachable") || strings.Contains(low, "no route to host")):
 		return "this address is IPv6-only and this machine has no route to it. Retry from a network with IPv6, or use a hostname that has an IPv4 address.", "ipv6"

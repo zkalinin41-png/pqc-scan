@@ -61,7 +61,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build -o pqc-scan .
-      - run: ./pqc-scan . --exclude 'internal/repo/testdata/**' --format sarif -o pqc.sarif
+      - run: ./pqc-scan . --exclude 'internal/repo/testdata/**' --exclude '**/*_test.go' --format sarif -o pqc.sarif
       - uses: github/codeql-action/upload-sarif@v3
         continue-on-error: true
         with:

@@ -164,6 +164,10 @@ func TestSimplifyErrDistinct(t *testing.T) {
 	if kind != "refused" || strings.Contains(msg, "DNS") {
 		t.Fatalf("refused: %s %s", kind, msg)
 	}
+	msg, kind = simplifyErr(errors.New("dial tcp 127.0.0.1:1: connectex: No connection could be made because the target machine actively refused it."))
+	if kind != "refused" || strings.Contains(msg, "DNS") {
+		t.Fatalf("windows refused: %s %s", kind, msg)
+	}
 	msg, kind = simplifyErr(errors.New("dial tcp [2001:db8::1]:443: connect: network is unreachable"))
 	if kind != "ipv6" || !strings.Contains(msg, "IPv6") {
 		t.Fatalf("ipv6: %s %s", kind, msg)
