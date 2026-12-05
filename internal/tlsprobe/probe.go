@@ -309,7 +309,7 @@ func simplifyErr(err error) (string, string) {
 		return "TLS handshake failed: this port did not speak TLS. Check the host and port.", "tls"
 	case strings.Contains(low, "unrecognized name") || strings.Contains(low, "unrecognized_name"):
 		return "TLS handshake failed: the server has no certificate for this name (SNI). Check the hostname.", "tls"
-	case s == "EOF" || strings.HasSuffix(s, ": EOF"):
+	case s == "EOF" || strings.HasSuffix(s, ": EOF") || strings.Contains(low, "connection was aborted") || strings.Contains(low, "forcibly closed") || strings.Contains(low, "connection reset"):
 		return "the connection closed before a TLS handshake completed. Check that the host and port speak TLS.", "tls"
 	case strings.Contains(low, "handshake failure") || strings.Contains(low, "protocol version") || strings.Contains(low, "handshake"):
 		return "TLS handshake failed: the server rejected every option a modern client offers. It may only speak old TLS, or it may not be a TLS service.", "tls"

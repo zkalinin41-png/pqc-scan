@@ -6,7 +6,7 @@
 - Domain probes distinguish DNS failure, DNS timeout, connection timeout, connection refused, an IPv6 address with no route, an invalid port, and a TLS handshake that did not complete. `error_kind` is set on the JSON target.
 - Certificate chains that include an ECDSA P-256 CA key are flagged. From 15 March 2027, Chrome 164+ rejects chains to a Chrome Root Store root that include such a CA. Leaf P-256 keys are not flagged for that policy. Sources: the Chrome Root Program notice and the Chrome Security blog, both 3 Dec 2026.
 - Removed emoji from the README and from text and Markdown reports.
-- A Windows "actively refused" connect error is reported as a refused connection, not a generic network failure. The repository's own SARIF upload skips `*_test.go`, which intentionally contains the patterns the scanner detects.
+- A Windows "actively refused" connect error is reported as a refused connection, and a connection aborted during the handshake is reported as TLS, not a generic network failure. The repository's own SARIF upload skips `*_test.go`, which intentionally contains the patterns the scanner detects.
 
 ## v0.2.0 (2026-12-04)
 

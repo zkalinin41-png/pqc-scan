@@ -176,6 +176,10 @@ func TestSimplifyErrDistinct(t *testing.T) {
 	if kind != "tls" || strings.Contains(msg, "DNS") {
 		t.Fatalf("handshake: %s %s", kind, msg)
 	}
+	msg, kind = simplifyErr(errors.New("read tcp 127.0.0.1:1->127.0.0.1:2: wsarecv: An established connection was aborted by the software in your host machine."))
+	if kind != "tls" {
+		t.Fatalf("windows abort: %s %s", kind, msg)
+	}
 	msg, kind = simplifyErr(context.DeadlineExceeded)
 	if kind != "timeout" || !strings.Contains(msg, "timed out") || strings.Contains(msg, "DNS") {
 		t.Fatalf("deadline: %s %s", kind, msg)
