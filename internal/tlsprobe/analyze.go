@@ -7,6 +7,16 @@ import (
 	"github.com/zkalinin41-png/pqc-scan/internal/model"
 )
 
+// chromeP256Fix is the action for a chain that includes an ECDSA P-256 CA key.
+// Chrome Root Program notice, 3 Dec 2026:
+// https://groups.google.com/a/ccadb.org/g/public/c/E4M_IG6VT_o
+// Chrome Security blog, 3 Dec 2026:
+// https://blog.google/security/keeping-https-connections-safe-in-chrome/
+const chromeP256Fix = "Reissue the certificate from a CA whose chain contains no ECDSA P-256 key. " +
+	"Chrome recommends a P-384 CA, or an RSA CA of at least 3072 bits, and installing that chain before 15 March 2027. " +
+	"A leaf that itself uses P-256 can stay. " +
+	"https://blog.google/security/keeping-https-connections-safe-in-chrome/"
+
 const enableHybridFix = "Turn on X25519MLKEM768 where TLS terminates. " +
 	"nginx/HAProxy/Apache: build against OpenSSL 3.5+ (it offers X25519MLKEM768 by default) and drop any curve list that pins classical groups, " +
 	"or set e.g. `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`. " +
@@ -136,6 +146,20 @@ func Analyze(r *model.TLSResult) ([]model.Check, []model.Finding) {
 			checks = append(checks, model.Check{Name: "Certificate expiry", Status: "pass", Value: exp})
 		}
 		checks = append(checks, model.Check{Name: "Issuer", Status: "info", Value: leaf.Issuer})
+	}
+	if len(r.P256CAs) > 0 {
+		names := strings.Join(r.P256CAs, ", ")
+		checks = append(checks, model.Check{Name: "Chrome P-256 CA policy", Status: "fail", Value: "P-256 CA: " + names, Note: "Chrome 164+ blocks this from 15 Mar 2027"})
+		fs = append(fs, model.Finding{
+			RuleID: "cert-chrome-p256-ca", Severity: model.High, Category: "certificate", Algorithm: "ECDSA",
+			Threat: model.ThreatForgery, File: loc,
+			Title:  "Certificate chain includes an ECDSA P-256 CA key",
+			Detail: fmt.Sprintf("CA certificate %s uses ECDSA P-256. Starting 00:00 UTC on 15 March 2027, Chrome 164 and later reject TLS certificates that chain to a Chrome Root Store root when any CA in the chain (root, intermediate, or cross-certificate) has an ECDSA P-256 key. The site's own leaf key is not part of this block. A private CA that is not in the Chrome Root Store is outside that program; the key type is still P-256. Sources: Chrome Root Program notice (3 Dec 2026) and the Chrome Security blog of the same day.", names),
+			Fix:    chromeP256Fix,
+			FixKey: "cert-chrome-p256-ca",
+		})
+	} else if len(r.Chain) > 0 {
+		checks = append(checks, model.Check{Name: "Chrome P-256 CA policy", Status: "pass", Value: "no P-256 CA in chain", Note: "leaf keys are not part of this rule"})
 	}
 	if strings.HasPrefix(r.Error, "certificate verification failed") {
 		checks = append(checks, model.Check{Name: "Chain trust", Status: "fail", Value: strings.TrimPrefix(r.Error, "certificate verification failed: ")})

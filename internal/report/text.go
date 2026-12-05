@@ -26,11 +26,7 @@ func Text(w io.Writer, r *model.Report, o TextOptions) {
 	}
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 
-	lock := "🔐 "
-	if !ui.Unicode {
-		lock = ""
-	}
-	p("\n  %s%s  %s\n\n", lock, ui.Magenta(ui.Bold("pqc-scan")), ui.Gray("post-quantum readiness check · v"+r.Version))
+	p("\n  %s  %s\n\n", ui.Magenta(ui.Bold("pqc-scan")), ui.Gray("post-quantum readiness check · v"+r.Version))
 
 	if !o.Quiet {
 		for _, t := range r.Targets {
@@ -78,6 +74,17 @@ func domainBlock(w io.Writer, t *model.Target, width int) {
 	}
 	header(w, t.Name, sub, width)
 	fmt.Fprintln(w)
+	if t.Verdict == "UNREACHABLE" || t.Verdict == "ERROR" {
+		for _, c := range t.Checks {
+			fmt.Fprintf(w, "   %s  %s\n", statusGlyph("fail"), ui.Bold(c.Name))
+			for _, line := range ui.WrapText(c.Value, width-6) {
+				fmt.Fprintf(w, "      %s\n", line)
+			}
+			fmt.Fprintln(w)
+		}
+		scoreLine(w, t)
+		return
+	}
 	for _, c := range t.Checks {
 		name := c.Name
 		val := c.Value
