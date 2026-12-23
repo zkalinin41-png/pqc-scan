@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -53,15 +54,15 @@ func (c *depCtx) good(file, title, detail string) {
 		Threat: model.ThreatNone, Title: title, Detail: detail, File: file, Good: true, Fix: "Nothing to do. Nice."})
 }
 
-func scanManifests(root string, paths []string) ([]model.Finding, []string) {
+func scanManifests(root string, paths []string, maxBytes int64) ([]model.Finding, []string) {
 	c := &depCtx{root: root, ecos: map[string]bool{}, seen: map[string]bool{}}
 	for _, p := range paths {
 		rel := relPath(root, p)
 		if testPath.MatchString(rel) {
 			continue
 		}
-		data, err := os.ReadFile(p)
-		if err != nil {
+		data, err := readFileLimited(p, maxBytes)
+		if err != nil || data == nil {
 			continue
 		}
 		name := strings.ToLower(filepath.Base(p))
@@ -222,14 +223,18 @@ func goModuleInfo(dir string) (hasMain, usesNet bool) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+		if !d.Type().IsRegular() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return nil
 		}
-		data, err := os.ReadFile(p)
+		f, err := os.Open(p)
 		if err != nil {
 			return nil
 		}
-		head := data[:min(len(data), 8192)]
+		head, err := io.ReadAll(io.LimitReader(f, 8192))
+		f.Close()
+		if err != nil {
+			return nil
+		}
 		if ignoreRe.Match(head) {
 			return nil
 		}
@@ -338,7 +343,11 @@ func (c *depCtx) toolVersions(rel, s string) {
 
 // ---------- Python ----------
 
-var pyReq = regexp.MustCompile(`(?i)^\s*["']?([A-Za-z0-9_.\-\[\]]+)\s*(\[[^\]]*\])?\s*((?:==|>=|<=|~=|<|>|!=|===)\s*[0-9][^;,"'\s]*)?`)
+var (
+	pyReq      = regexp.MustCompile(`(?i)^\s*["']?([A-Za-z0-9_.\-\[\]]+)\s*(\[[^\]]*\])?\s*((?:==|>=|<=|~=|<|>|!=|===)\s*[0-9][^;,"'\s]*)?`)
+	pyQuotedRe = regexp.MustCompile(`["']([^"']+)["']`)
+	pyAssignRe = regexp.MustCompile(`^([A-Za-z0-9_.\-]+)\s*=\s*["']?([\^~><=]*\s*[0-9][^"']*)`)
+)
 
 func (c *depCtx) python(rel, s string) {
 	eachLine(s, func(n int, line string) {
@@ -349,11 +358,11 @@ func (c *depCtx) python(rel, s string) {
 		// pyproject: dependencies = ["x>=1"], poetry: name = "^1.2"
 		candidates := []string{t}
 		if strings.Contains(t, `"`) || strings.Contains(t, `'`) {
-			for _, q := range regexp.MustCompile(`["']([^"']+)["']`).FindAllStringSubmatch(t, -1) {
+			for _, q := range pyQuotedRe.FindAllStringSubmatch(t, -1) {
 				candidates = append(candidates, q[1])
 			}
 		}
-		if m := regexp.MustCompile(`^([A-Za-z0-9_.\-]+)\s*=\s*["']?([\^~><=]*\s*[0-9][^"']*)`).FindStringSubmatch(t); m != nil {
+		if m := pyAssignRe.FindStringSubmatch(t); m != nil {
 			candidates = append(candidates, m[1]+">="+strings.TrimLeft(m[2], "^~><= "))
 		}
 		for _, cand := range candidates {

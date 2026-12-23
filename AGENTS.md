@@ -23,6 +23,7 @@ Update the work log and, if a decision changed, `DECISIONS.md` at a milestone an
 | Package | Role |
 |---|---|
 | `internal/tlsprobe` | Parse host/port. Browser-like handshake, then one TLS 1.3 handshake per RFC 10024 group, plus TLS 1.0/1.1. `simplifyErr` sets `error_kind`. `Analyze` emits checks and findings, including `cert-chrome-p256-ca`. |
+| `internal/sshprobe` | Parse `ssh://host[:port]` (or `--ssh`, default `:22`). Raw TCP RFC 4253 banner + `SSH_MSG_KEXINIT` parser (no auth, no deps). Checks ML-KEM/`sntrup761` PQ KEX, SHA-1 KEX, and `ssh-dss`/classical host keys. |
 | `internal/repo` | Walk. Skip junk dirs and files over 2 MiB. Rules in `rules.go`, manifests in `deps.go`, PEM in `pem.go`. A NUL in the first 8000 bytes marks a file binary. An unreadable root is an error; one locked subdirectory is skipped. |
 | `internal/plan` | Group by `FixKey`. Real code before tests. Then severity, then threat. |
 | `internal/model` | Score and grade. Non-test critical caps at 39. A fixture private key caps at 89. No hybrid key exchange caps a domain at 59. |

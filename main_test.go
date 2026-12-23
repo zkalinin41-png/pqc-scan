@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +36,7 @@ func TestParseArgsFlagsAnywhere(t *testing.T) {
 
 func TestGitURLDetection(t *testing.T) {
 	yes := []string{"github.com/org/repo", "https://github.com/org/repo", "https://gitlab.com/a/b.git", "git@github.com:a/b.git"}
-	no := []string{"github.com", "example.com", "example.com:443", "https://example.com"}
+	no := []string{"github.com", "example.com", "example.com:443", "https://example.com", "git@-Fcfg:a/b", "git@-V:a/b", "https://-bad/a.git"}
 	for _, s := range yes {
 		if !gitURL.MatchString(s) {
 			t.Errorf("%s should be a git URL", s)
@@ -407,5 +410,136 @@ func TestMultiTargetRepoScan(t *testing.T) {
 		if len(tg.Findings) != 1 || tg.Findings[0].RuleID != "dep-py-pycrypto" {
 			t.Errorf("%s: %+v", tg.Name, tg.Findings)
 		}
+	}
+}
+
+func startMockSSHServer(t *testing.T, kex, hostKeys []string) string {
+	t.Helper()
+	var payload bytes.Buffer
+	payload.WriteByte(20) // SSH_MSG_KEXINIT
+	payload.Write(make([]byte, 16))
+	lists := [][]string{kex, hostKeys, {"aes256-gcm@openssh.com"}, {"aes256-gcm@openssh.com"}, {"hmac-sha2-256"}, {"hmac-sha2-256"}, {"none"}, {"none"}, nil, nil}
+	for _, list := range lists {
+		s := strings.Join(list, ",")
+		_ = binary.Write(&payload, binary.BigEndian, uint32(len(s)))
+		payload.WriteString(s)
+	}
+	payload.WriteByte(0)
+	_ = binary.Write(&payload, binary.BigEndian, uint32(0))
+	padLen := 8 - ((5 + payload.Len()) % 8)
+	if padLen < 4 {
+		padLen += 8
+	}
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(1+payload.Len()+padLen))
+	pkt.WriteByte(byte(padLen))
+	pkt.Write(payload.Bytes())
+	pkt.Write(make([]byte, padLen))
+	wire := pkt.Bytes()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = c.Write([]byte("SSH-2.0-OpenSSH_10.0\r\n"))
+				_, _ = bufio.NewReader(c).ReadString('\n')
+				_, _ = c.Write(wire)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestSSHEndToEnd(t *testing.T) {
+	pqAddr := startMockSSHServer(t, []string{"mlkem768x25519-sha256", "curve25519-sha256"}, []string{"ssh-ed25519"})
+	classicalAddr := startMockSSHServer(t, []string{"curve25519-sha256"}, []string{"ssh-ed25519"})
+
+	// ssh:// scheme routes to SSH probe and renders all formats.
+	out := filepath.Join(t.TempDir(), "ssh.json")
+	if code := run([]string{"ssh://" + pqAddr, "--fail-on", "high", "--json", "-o", out}); code != 0 {
+		t.Fatalf("PQ SSH server should exit 0, got %d", code)
+	}
+	data, _ := os.ReadFile(out)
+	var rep model.Report
+	if err := json.Unmarshal(data, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Targets) != 1 || rep.Targets[0].Kind != "ssh" || rep.Targets[0].SSH == nil || !rep.Targets[0].SSH.HybridPQ {
+		t.Fatalf("unexpected SSH report: %+v", rep.Targets)
+	}
+	if rep.Targets[0].Verdict != "QUANTUM-READY" {
+		t.Errorf("want QUANTUM-READY, got %s (%d)", rep.Targets[0].Verdict, rep.Targets[0].Score)
+	}
+
+	var buf bytes.Buffer
+	report.Text(&buf, &rep, report.TextOptions{})
+	if !strings.Contains(buf.String(), "mlkem768x25519-sha256") {
+		t.Errorf("text report missing PQ KEX:\n%s", buf.String())
+	}
+	buf.Reset()
+	report.Markdown(&buf, &rep)
+	if !strings.Contains(buf.String(), "Hybrid PQ key exchange") {
+		t.Errorf("markdown report missing SSH checks:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := report.CBOM(&buf, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"type": "ssh"`) || !strings.Contains(buf.String(), "mlkem768x25519-sha256") {
+		t.Errorf("CBOM missing SSH protocol/KEX:\n%s", buf.String())
+	}
+
+	// --ssh flag scans bare host:port as SSH and caps classical-only server at 59.
+	out2 := filepath.Join(t.TempDir(), "ssh-classical.json")
+	if code := run([]string{"--ssh", classicalAddr, "--fail-on", "high", "--json", "-o", out2}); code != 2 {
+		t.Fatalf("classical SSH server should trip --fail-on high (exit 2), got %d", code)
+	}
+	data, _ = os.ReadFile(out2)
+	var rep2 model.Report
+	if err := json.Unmarshal(data, &rep2); err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Targets[0].Score > 59 || rep2.Targets[0].Verdict != "NOT READY" {
+		t.Errorf("classical SSH server should be capped at 59 / NOT READY, got %d / %s", rep2.Targets[0].Score, rep2.Targets[0].Verdict)
+	}
+}
+
+func TestReportSanitizesUntrustedOutput(t *testing.T) {
+	rep := &model.Report{
+		Tool: "pqc-scan", Version: "test",
+		Targets: []model.Target{{
+			Kind: "ssh", Name: "ssh://evil\x1b[31m|`<script>`:22",
+			Score: 59, Grade: "D", Verdict: "NOT READY",
+			Checks: []model.Check{{
+				Name:   "SSH banner",
+				Status: "info",
+				Value:  "SSH-2.0-Evil\x1b]52;c;abc\x07|<img src=x>",
+				Note:   "\x1b[2Jspoof",
+			}},
+		}},
+	}
+	var txt bytes.Buffer
+	report.Text(&txt, rep, report.TextOptions{})
+	if strings.Contains(txt.String(), "\x1b]52;") || strings.Contains(txt.String(), "\x1b[2J") {
+		t.Errorf("text report leaked raw terminal escape sequences:\n%q", txt.String())
+	}
+
+	var md bytes.Buffer
+	report.Markdown(&md, rep)
+	out := md.String()
+	if strings.Contains(out, "<script>") || strings.Contains(out, "<img") || strings.Contains(out, "\x1b") {
+		t.Errorf("markdown report leaked raw HTML or ESC:\n%s", out)
+	}
+	if !strings.Contains(out, "\\|") || !strings.Contains(out, "&lt;img") {
+		t.Errorf("markdown report did not escape table/HTML chars:\n%s", out)
 	}
 }

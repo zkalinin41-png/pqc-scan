@@ -30,7 +30,7 @@ func Text(w io.Writer, r *model.Report, o TextOptions) {
 
 	if !o.Quiet {
 		for _, t := range r.Targets {
-			if t.Kind == "domain" {
+			if t.Kind == "domain" || t.Kind == "ssh" {
 				domainBlock(w, &t, width)
 			} else {
 				repoBlock(w, &t, width, o)
@@ -43,6 +43,8 @@ func Text(w io.Writer, r *model.Report, o TextOptions) {
 }
 
 func header(w io.Writer, title, sub string, width int) {
+	title = ui.SanitizeLine(title)
+	sub = ui.SanitizeLine(sub)
 	rule := ui.Glyph("rule")
 	t := " " + title + " "
 	n := width - 4 - ui.VisibleLen(t) - ui.VisibleLen(sub) - 2
@@ -66,18 +68,24 @@ func statusGlyph(s string) string {
 
 func domainBlock(w io.Writer, t *model.Target, width int) {
 	sub := ""
-	if t.TLS != nil && t.TLS.Address != "" {
+	switch {
+	case t.TLS != nil && t.TLS.Address != "":
 		sub = t.TLS.Address
 		if t.TLS.HandshakeMillis > 0 {
 			sub += fmt.Sprintf(" · %dms", t.TLS.HandshakeMillis)
+		}
+	case t.SSH != nil && t.SSH.Address != "":
+		sub = t.SSH.Address
+		if t.SSH.HandshakeMillis > 0 {
+			sub += fmt.Sprintf(" · %dms", t.SSH.HandshakeMillis)
 		}
 	}
 	header(w, t.Name, sub, width)
 	fmt.Fprintln(w)
 	if t.Verdict == "UNREACHABLE" || t.Verdict == "ERROR" {
 		for _, c := range t.Checks {
-			fmt.Fprintf(w, "   %s  %s\n", statusGlyph("fail"), ui.Bold(c.Name))
-			for _, line := range ui.WrapText(c.Value, width-6) {
+			fmt.Fprintf(w, "   %s  %s\n", statusGlyph("fail"), ui.Bold(ui.SanitizeLine(c.Name)))
+			for _, line := range ui.WrapText(ui.SanitizeLine(c.Value), width-6) {
 				fmt.Fprintf(w, "      %s\n", line)
 			}
 			fmt.Fprintln(w)
@@ -86,8 +94,9 @@ func domainBlock(w io.Writer, t *model.Target, width int) {
 		return
 	}
 	for _, c := range t.Checks {
-		name := c.Name
-		val := c.Value
+		name := ui.SanitizeLine(c.Name)
+		val := ui.SanitizeLine(c.Value)
+		note := ui.SanitizeLine(c.Note)
 		switch c.Status {
 		case "pass":
 			val = ui.Green(val)
@@ -103,10 +112,10 @@ func domainBlock(w io.Writer, t *model.Target, width int) {
 			nameStyled = ui.Gray(name)
 		}
 		line := fmt.Sprintf("   %s  %s %s", statusGlyph(c.Status), ui.PadRight(nameStyled, 30), ui.PadRight(val, 30))
-		if c.Note != "" {
+		if note != "" {
 			room := width - ui.VisibleLen(line) - 2
 			if room > 12 {
-				line += " " + ui.Gray(ui.Truncate(c.Note, room))
+				line += " " + ui.Gray(ui.Truncate(note, room))
 			}
 		}
 		fmt.Fprintln(w, line)
@@ -240,9 +249,9 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 		if g.baseline == len(g.locs) {
 			tag += ui.Gray(" [baseline]")
 		}
-		title := f.Title
+		title := ui.SanitizeLine(f.Title)
 		left := fmt.Sprintf("   %s %s%s%s", ui.Badge(f.Severity.String()), ui.Bold(title), count, tag)
-		loc := g.locs[0]
+		loc := ui.SanitizeLine(g.locs[0])
 		if len(g.locs) > 1 && !o.Verbose {
 			loc += fmt.Sprintf(" +%d", len(g.locs)-1)
 		}
@@ -253,11 +262,11 @@ func repoBlock(w io.Writer, t *model.Target, width int, o TextOptions) {
 			fmt.Fprintf(w, "%s\n              %s\n", left, ui.Cyan(loc))
 		}
 		if f.Evidence != "" && !strings.HasPrefix(f.Evidence, "-----BEGIN") {
-			fmt.Fprintf(w, "              %s\n", ui.Gray(ui.Truncate(f.Evidence, width-16)))
+			fmt.Fprintf(w, "              %s\n", ui.Gray(ui.Truncate(ui.SanitizeLine(f.Evidence), width-16)))
 		}
 		if o.Verbose {
 			for _, l := range g.locs[1:] {
-				fmt.Fprintf(w, "              %s\n", ui.Cyan(l))
+				fmt.Fprintf(w, "              %s\n", ui.Cyan(ui.SanitizeLine(l)))
 			}
 		}
 	}
@@ -312,7 +321,7 @@ func planBlock(w io.Writer, r *model.Report, width int) {
 			}
 		}
 		if len(s.Where) > 0 {
-			where := strings.Join(s.Where, ", ")
+			where := ui.SanitizeLine(strings.Join(s.Where, ", "))
 			if s.Count > len(s.Where) {
 				where += fmt.Sprintf(" +%d more", s.Count-len(s.Where))
 			}

@@ -184,6 +184,62 @@ func WrapText(s string, w int) []string {
 	return lines
 }
 
+// SanitizeLine strips ANSI/OSC escape sequences and C0/DEL/C1 control
+// characters so untrusted network banners, certificate fields, or source
+// lines cannot spoof terminal output or break single-line fields.
+func SanitizeLine(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' {
+			i++
+			if i >= len(s) {
+				break
+			}
+			switch s[i] {
+			case '[': // CSI: ESC [ params intermediate final (0x40-0x7E)
+				i++
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+			case ']': // OSC: ESC ] ... BEL or ST (ESC \)
+				i++
+				for i < len(s) {
+					if s[i] == '\x07' {
+						i++
+						break
+					}
+					if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			default:
+				i++
+			}
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// drop control characters
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // Glyphs returns symbols, with ASCII fallbacks.
 func Glyph(name string) string {
 	if !Unicode {

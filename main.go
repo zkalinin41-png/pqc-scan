@@ -24,6 +24,7 @@ import (
 	"github.com/zkalinin41-png/pqc-scan/internal/plan"
 	"github.com/zkalinin41-png/pqc-scan/internal/repo"
 	"github.com/zkalinin41-png/pqc-scan/internal/report"
+	"github.com/zkalinin41-png/pqc-scan/internal/sshprobe"
 	"github.com/zkalinin41-png/pqc-scan/internal/tlsprobe"
 	"github.com/zkalinin41-png/pqc-scan/internal/ui"
 )
@@ -42,6 +43,7 @@ type config struct {
 	noColor, color, ascii  bool
 	verbose, quiet         bool
 	insecure               bool
+	sshMode                bool
 	includeTests           bool
 	baseline               string
 	concurrency            int
@@ -58,6 +60,7 @@ Usage:
 Targets:
   example.com            probe TLS on :443 for hybrid ML-KEM key exchange
   example.com:8443       any port; https:// URLs work too
+  ssh://example.com      probe SSH on :22 (or ssh://host:2222) for PQ KEX
   ./path/to/repo         scan code, configs, keys and dependencies
   github.com/org/repo    shallow-clone a public repo and scan it
   -                      read targets from stdin, one per line
@@ -75,6 +78,7 @@ Flags:
                          are marked and don't trip --fail-on
       --include-tests    let findings in tests/fixtures trip --fail-on
   -j, --concurrency n    targets scanned at once            (default 8)
+      --ssh              probe bare host[:port] targets as SSH (default :22)
       --insecure         don't fail on untrusted certificate chains
   -v, --verbose          list every location
   -q, --quiet            only show the plan and score
@@ -84,6 +88,7 @@ Flags:
 
 Examples:
   pqc-scan cloudflare.com google.com
+  pqc-scan ssh://github.com
   pqc-scan . --fail-on high
   pqc-scan ./service --format sarif -o pqc.sarif
 `
@@ -105,6 +110,7 @@ func parseArgs(args []string) (*config, []string, error) {
 	fs.Var(&c.excludes, "exclude", "")
 	fs.IntVar(&c.maxSteps, "max-steps", 8, "")
 	fs.BoolVar(&c.insecure, "insecure", false, "")
+	fs.BoolVar(&c.sshMode, "ssh", false, "")
 	fs.BoolVar(&c.includeTests, "include-tests", false, "")
 	fs.StringVar(&c.baseline, "baseline", "", "")
 	for _, n := range []string{"j", "concurrency"} {
@@ -308,9 +314,12 @@ func expandStdin(targets []string) []string {
 	return out
 }
 
-var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[\w.-]+/[\w.-]+(\.git)?/?$|^git@[\w.-]+:[\w./-]+$|^https?://[^\s/]+/\S+\.git$`)
+var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[A-Za-z0-9_][\w.-]*/[A-Za-z0-9_][\w.-]*(\.git)?/?$|^git@[A-Za-z0-9][\w.-]*:[A-Za-z0-9_./][\w./-]*$|^https?://[A-Za-z0-9][^\s/]*(/\S+\.git)$`)
 
 func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, string) {
+	if cfg.sshMode || strings.HasPrefix(strings.ToLower(t), "ssh://") {
+		return scanSSH(ctx, t, cfg), ""
+	}
 	if st, err := os.Stat(t); err == nil {
 		if st.IsDir() {
 			return scanRepo(t, t, cfg), ""
@@ -329,7 +338,12 @@ func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, strin
 		if !strings.Contains(url, "://") && !strings.HasPrefix(url, "git@") {
 			url = "https://" + url
 		}
-		cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--quiet", url, filepath.Join(tmp, "src"))
+		cmd := exec.CommandContext(ctx, "git", "clone",
+			"-c", "core.symlinks=false",
+			"-c", "core.fsmonitor=false",
+			"-c", "protocol.file.allow=never",
+			"-c", "protocol.ext.allow=never",
+			"--depth", "1", "--quiet", "--", url, filepath.Join(tmp, "src"))
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			msg, kind := explainClone(string(out), err)
@@ -402,6 +416,35 @@ func scanRepo(path, name string, cfg *config) model.Target {
 	}
 	score := model.Score(fs)
 	return model.Target{Kind: "repo", Name: name, Score: score, Grade: model.Grade(score), Verdict: model.Verdict(score), Stats: stats, Findings: fs}
+}
+
+func scanSSH(ctx context.Context, t string, cfg *config) model.Target {
+	host, port, err := sshprobe.ParseTarget(t)
+	if err != nil {
+		kind := "target"
+		if strings.Contains(err.Error(), "invalid port") {
+			kind = "port"
+		}
+		return errTarget("ssh", t, err.Error(), kind)
+	}
+	res := sshprobe.Probe(ctx, host, port, sshprobe.Options{Timeout: cfg.timeout})
+	checks, fs := sshprobe.Analyze(res)
+	if fs == nil {
+		fs = []model.Finding{}
+	}
+	model.SortFindings(fs)
+	tg := model.Target{Kind: "ssh", Name: "ssh://" + host + ":" + port, Checks: checks, SSH: res, Findings: fs}
+	if !res.Reachable {
+		tg.Score, tg.Grade, tg.Verdict = 0, "?", "UNREACHABLE"
+		tg.ErrorKind = res.ErrorKind
+		return tg
+	}
+	tg.Score = model.Score(fs)
+	if !res.HybridPQ && tg.Score > 59 {
+		tg.Score = 59 // no PQ key exchange can never be "ready"
+	}
+	tg.Grade, tg.Verdict = model.Grade(tg.Score), model.Verdict(tg.Score)
+	return tg
 }
 
 func scanDomain(ctx context.Context, t string, cfg *config) model.Target {
@@ -481,12 +524,22 @@ func looksLikePath(t string) bool {
 		strings.HasPrefix(t, "~") || strings.HasPrefix(t, ".\\") || (len(t) > 2 && t[1] == ':' && (t[2] == '\\' || t[2] == '/'))
 }
 
+const maxBaselineBytes = 64 << 20
+
 // applyBaseline marks findings that already appear in a previous JSON report.
 // Matching ignores line numbers so unrelated edits don't resurface old findings.
 func applyBaseline(results []model.Target, path string) (int, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("cannot read %s: %v. Pass a JSON report previously written with --json.", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBaselineBytes+1))
+	if err != nil {
+		return 0, fmt.Errorf("cannot read %s: %v. Pass a JSON report previously written with --json.", path, err)
+	}
+	if int64(len(data)) > maxBaselineBytes {
+		return 0, fmt.Errorf("%s exceeds the %d MiB baseline size limit.", path, maxBaselineBytes>>20)
 	}
 	var old model.Report
 	if err := json.Unmarshal(data, &old); err != nil {

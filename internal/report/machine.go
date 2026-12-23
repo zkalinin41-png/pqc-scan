@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zkalinin41-png/pqc-scan/internal/model"
+	"github.com/zkalinin41-png/pqc-scan/internal/ui"
 )
 
 // JSON writes the full report.
@@ -120,6 +121,19 @@ func secSeverity(s model.Severity) string {
 	return map[model.Severity]string{model.Critical: "9.5", model.High: "7.5", model.Medium: "5.0", model.Low: "3.0", model.Info: "0.0"}[s]
 }
 
+// mdCell sanitizes untrusted text for safe inclusion inside Markdown tables
+// and headings (stripping control/ANSI escapes and escaping table/HTML delimiters).
+func mdCell(s string) string {
+	s = ui.SanitizeLine(s)
+	r := strings.NewReplacer(
+		"|", "\\|",
+		"`", "\\`",
+		"<", "&lt;",
+		">", "&gt;",
+	)
+	return r.Replace(s)
+}
+
 // Markdown is handy for PR comments and $GITHUB_STEP_SUMMARY.
 func Markdown(w io.Writer, r *model.Report) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
@@ -132,26 +146,26 @@ func Markdown(w io.Writer, r *model.Report) {
 	}
 	p("\n\n| Target | Score | Verdict |\n|---|---|---|\n")
 	for _, t := range r.Targets {
-		p("| `%s` | %d/100 (%s) | %s |\n", t.Name, t.Score, t.Grade, t.Verdict)
+		p("| `%s` | %d/100 (%s) | %s |\n", mdCell(t.Name), t.Score, t.Grade, t.Verdict)
 	}
 	for _, t := range r.Targets {
-		if t.Kind == "domain" && len(t.Checks) > 0 {
-			p("\n### %s\n\n| Check | Result |\n|---|---|\n", t.Name)
+		if (t.Kind == "domain" || t.Kind == "ssh") && len(t.Checks) > 0 {
+			p("\n### %s\n\n| Check | Result |\n|---|---|\n", mdCell(t.Name))
 			for _, c := range t.Checks {
 				label := map[string]string{"pass": "PASS", "fail": "FAIL", "warn": "WARN"}[c.Status]
 				if label == "" {
 					label = "INFO"
 				}
-				p("| %s %s | %s |\n", label, strings.TrimSpace(c.Name), c.Value)
+				p("| %s %s | %s |\n", label, mdCell(strings.TrimSpace(c.Name)), mdCell(c.Value))
 			}
 		}
 	}
 	if len(r.Plan) > 0 {
 		p("\n### Fix this first\n\n")
 		for _, s := range r.Plan {
-			p("%d. **%s** `%s` (%d place(s), effort: %s)  \n   %s  \n   → %s\n", s.Rank, s.Title, s.Severity, s.Count, s.Effort, s.Why, s.Action)
+			p("%d. **%s** `%s` (%d place(s), effort: %s)  \n   %s  \n   → %s\n", s.Rank, mdCell(s.Title), s.Severity, s.Count, s.Effort, mdCell(s.Why), mdCell(s.Action))
 			if len(s.Where) > 0 {
-				p("   <sub>%s</sub>\n", strings.Join(s.Where, ", "))
+				p("   <sub>%s</sub>\n", mdCell(strings.Join(s.Where, ", ")))
 			}
 		}
 	}
