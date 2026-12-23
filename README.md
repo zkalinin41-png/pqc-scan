@@ -19,6 +19,7 @@ and ends with a plain **"fix this first"** plan.
 
 ```sh
 pqc-scan cloudflare.com          # does this site negotiate X25519MLKEM768?
+pqc-scan ssh://github.com        # does this SSH server advertise PQ key exchange?
 pqc-scan .                       # where does my code use quantum-vulnerable crypto?
 pqc-scan github.com/org/repo     # scan any public repo without cloning it yourself
 ```
@@ -63,7 +64,7 @@ Windows: grab the `.zip` from [Releases](https://github.com/zkalinin41-png/pqc-s
 
 ## What it checks
 
-### Domain mode: `pqc-scan example.com`
+### TLS mode: `pqc-scan example.com`
 
 | Check | How |
 |---|---|
@@ -80,6 +81,17 @@ Accepts `host`, `host:port` and `https://` URLs; scan many at once, or pipe a li
 A failed probe names the cause: DNS (including a resolver timeout), a connection timeout, a refused port, an IPv6 address this machine cannot route, a port outside 1-65535, or a TLS handshake that did not complete. Each message includes a hint. JSON reports the same distinction as `error_kind` on the target and under `tls`.
 
 A `github.com/org/repo` target that cannot be cloned is reported separately for a missing `git`, a DNS failure, a network failure, an authentication request, or a repository that was not found. GitHub and GitLab use "not found" for a private repository when you are not authenticated, and the message says so. Pass a local checkout to scan a private repo. Nothing is prompted for and no credential is read.
+
+### SSH mode: `pqc-scan ssh://example.com`
+
+| Check | How |
+|---|---|
+| **Hybrid PQ key exchange advertised** | Connects over TCP, exchanges the RFC 4253 version banner, parses `SSH_MSG_KEXINIT`, and disconnects without authenticating. |
+| Support for each PQ KEX algorithm | Checks `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`, and `sntrup761x25519-sha512` (including `@openssh.com`). |
+| Legacy SHA-1 KEX | Flags weak SHA-1 Diffie-Hellman KEX (`diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1`, `diffie-hellman-group-exchange-sha1`). |
+| Host key algorithms | Flags deprecated `ssh-dss` and reports classical host key signature algorithms. |
+
+Accepts `ssh://host`, `ssh://host:port` (default `:22`), or bare `host[:port]` targets when `--ssh` is passed. An SSH server without PQ key exchange is capped at 59.
 
 ### Repo mode: `pqc-scan ./path`
 
@@ -178,6 +190,7 @@ pqc-scan . --baseline pqc-baseline.json --fail-on high
                          (repeatable, e.g. --exclude 'internal/**/testdata/**')
   -j, --concurrency n    targets scanned in parallel       (default 8)
       --max-steps n      steps in the fix plan             (default 8)
+      --ssh              probe bare host[:port] targets as SSH (default :22)
       --insecure         don't fail on untrusted certificate chains
   -v, --verbose          list every location
   -q, --quiet            only show the plan and score

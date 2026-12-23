@@ -84,7 +84,7 @@ const (
 type Finding struct {
 	RuleID    string   `json:"rule_id"`
 	Severity  Severity `json:"severity"`
-	Category  string   `json:"category"` // tls, code, config, dependency, key-material, certificate
+	Category  string   `json:"category"` // tls, ssh, code, config, dependency, key-material, certificate
 	Algorithm string   `json:"algorithm,omitempty"`
 	Threat    Threat   `json:"threat"`
 	Title     string   `json:"title"`
@@ -138,9 +138,27 @@ type TLSResult struct {
 	HandshakeMillis int64           `json:"handshake_ms,omitempty"`
 }
 
-// Target is one scanned thing: a domain or a directory.
+// SSHResult is what the SSH probe learned from the banner and SSH_MSG_KEXINIT.
+type SSHResult struct {
+	Host              string          `json:"host"`
+	Port              string          `json:"port"`
+	Address           string          `json:"address,omitempty"`
+	Reachable         bool            `json:"reachable"`
+	Error             string          `json:"error,omitempty"`
+	ErrorKind         string          `json:"error_kind,omitempty"` // dns, dns-timeout, timeout, refused, ssh, ipv6, network, port
+	Banner            string          `json:"banner,omitempty"`
+	HybridPQ          bool            `json:"hybrid_pq_supported"`
+	PQKex             []string        `json:"pq_kex_algorithms,omitempty"`
+	KexAlgorithms     []string        `json:"kex_algorithms,omitempty"`
+	KexSupport        map[string]bool `json:"kex_support,omitempty"`
+	WeakKex           []string        `json:"weak_kex_algorithms,omitempty"`
+	HostKeyAlgorithms []string        `json:"host_key_algorithms,omitempty"`
+	HandshakeMillis   int64           `json:"handshake_ms,omitempty"`
+}
+
+// Target is one scanned thing: a domain (TLS), an SSH endpoint, or a directory.
 type Target struct {
-	Kind      string     `json:"kind"` // domain | repo
+	Kind      string     `json:"kind"` // domain | ssh | repo
 	Name      string     `json:"name"`
 	ErrorKind string     `json:"error_kind,omitempty"` // why a target could not be scanned
 	Score     int        `json:"score"`
@@ -148,6 +166,7 @@ type Target struct {
 	Verdict   string     `json:"verdict"`
 	Checks    []Check    `json:"checks,omitempty"`
 	TLS       *TLSResult `json:"tls,omitempty"`
+	SSH       *SSHResult `json:"ssh,omitempty"`
 	Stats     *RepoStats `json:"repo_stats,omitempty"`
 	Findings  []Finding  `json:"findings"`
 }

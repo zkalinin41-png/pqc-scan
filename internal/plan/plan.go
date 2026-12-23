@@ -31,6 +31,8 @@ var steps = map[string]meta{
 	"tls-prefer-hybrid":     {"Prefer X25519MLKEM768 over classical groups", "The server supports PQ but picks classical when a client offers both, so real users don't get it.", "minutes"},
 	"config-tls-groups":     {"Stop pinning classical TLS groups in config/code", "An explicit curve list silently turns off the PQ defaults your TLS library already ships.", "minutes"},
 	"config-ssh-kex":        {"Add mlkem768x25519-sha256 to SSH KexAlgorithms", "SSH sessions are as harvestable as TLS; OpenSSH 10 does this by default unless you override it.", "minutes"},
+	"ssh-weak-kex":          {"Disable SHA-1 SSH key exchange algorithms", "SHA-1 Diffie-Hellman key exchange is cryptographically weak today and removed from modern OpenSSH.", "minutes"},
+	"ssh-host-keys":         {"Plan SSH host key migration when PQ signatures land", "Host key authentication is future-forgery risk only; wait for standardized PQ SSH host key algorithms.", "later"},
 	"dep-go-version":        {"Raise the go directive to 1.24+", "Your binaries keep hybrid PQ TLS switched off until go.mod says go 1.24 or later (and the build uses Go 1.24+).", "hours"},
 	"dep-node-version":      {"Upgrade Node.js to 24 LTS (24.7+)", "Brings OpenSSL 3.5: hybrid PQ TLS plus ML-KEM/ML-DSA in node:crypto.", "hours–days"},
 	"dep-docker-openssl":    {"Rebase containers on images with OpenSSL 3.5+", "Everything that links the system OpenSSL inherits PQ TLS from the base image.", "hours"},

@@ -30,7 +30,7 @@ func Text(w io.Writer, r *model.Report, o TextOptions) {
 
 	if !o.Quiet {
 		for _, t := range r.Targets {
-			if t.Kind == "domain" {
+			if t.Kind == "domain" || t.Kind == "ssh" {
 				domainBlock(w, &t, width)
 			} else {
 				repoBlock(w, &t, width, o)
@@ -66,10 +66,16 @@ func statusGlyph(s string) string {
 
 func domainBlock(w io.Writer, t *model.Target, width int) {
 	sub := ""
-	if t.TLS != nil && t.TLS.Address != "" {
+	switch {
+	case t.TLS != nil && t.TLS.Address != "":
 		sub = t.TLS.Address
 		if t.TLS.HandshakeMillis > 0 {
 			sub += fmt.Sprintf(" · %dms", t.TLS.HandshakeMillis)
+		}
+	case t.SSH != nil && t.SSH.Address != "":
+		sub = t.SSH.Address
+		if t.SSH.HandshakeMillis > 0 {
+			sub += fmt.Sprintf(" · %dms", t.SSH.HandshakeMillis)
 		}
 	}
 	header(w, t.Name, sub, width)

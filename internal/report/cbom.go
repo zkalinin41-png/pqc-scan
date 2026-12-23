@@ -70,13 +70,19 @@ var cbomAlgs = map[string]struct {
 	primitive string
 	level     int
 }{
-	"RSA":            {"pke", 0},
-	"ECDSA":          {"signature", 0},
-	"EdDSA":          {"signature", 0},
-	"DSA":            {"signature", 0},
-	"ECDH":           {"key-agree", 0},
-	"DH":             {"key-agree", 0},
-	"X25519MLKEM768": {"kem", 3},
+	"RSA":                                {"pke", 0},
+	"ECDSA":                              {"signature", 0},
+	"EdDSA":                              {"signature", 0},
+	"DSA":                                {"signature", 0},
+	"ECDH":                               {"key-agree", 0},
+	"DH":                                 {"key-agree", 0},
+	"X25519MLKEM768":                     {"kem", 3},
+	"mlkem768x25519-sha256":              {"kem", 3},
+	"mlkem768nistp256-sha256":            {"kem", 3},
+	"mlkem1024nistp384-sha384":           {"kem", 5},
+	"sntrup761x25519-sha512":             {"kem", 3},
+	"sntrup761x25519-sha512@openssh.com": {"kem", 3},
+	"sntrup761-sha512":                   {"kem", 3},
 }
 
 func cbomFunction(f model.Finding, alg string) string {
@@ -151,6 +157,34 @@ func CBOM(w io.Writer, r *model.Report) error {
 					if strings.Contains(name, "MLKEM") {
 						meta.primitive, meta.level = "kem", 3
 					}
+				}
+				g := add(name, cdxCryptoProps{AssetType: "algorithm", AlgorithmProperties: &cdxAlgProps{
+					Primitive: meta.primitive, ExecutionEnvironment: "software-plain-ram", NistQuantumSecurityLevel: meta.level,
+				}})
+				g.functionsSet["keyderive"] = true
+				g.occurrences = append(g.occurrences, cdxOccurrence{Location: t.Name})
+			}
+		}
+		// SSH endpoints become protocol assets plus any advertised PQ KEX algorithms.
+		if t.SSH != nil && t.SSH.Reachable {
+			p := add("SSH "+t.Name, cdxCryptoProps{AssetType: "protocol", ProtocolProperties: &cdxProtocolProps{
+				Type: "ssh", Version: "2.0",
+			}})
+			if t.SSH.Banner != "" {
+				p.Properties = append(p.Properties, cdxProperty{"pqc-scan:banner", t.SSH.Banner})
+			}
+			p.Properties = append(p.Properties,
+				cdxProperty{"pqc-scan:hybrid_pq", map[bool]string{true: "true", false: "false"}[t.SSH.HybridPQ]})
+			if len(t.SSH.PQKex) > 0 {
+				p.Properties = append(p.Properties, cdxProperty{"pqc-scan:pq_kex", strings.Join(t.SSH.PQKex, ",")})
+			}
+			for _, name := range t.SSH.PQKex {
+				meta, ok := cbomAlgs[name]
+				if !ok {
+					meta = struct {
+						primitive string
+						level     int
+					}{"kem", 3}
 				}
 				g := add(name, cdxCryptoProps{AssetType: "algorithm", AlgorithmProperties: &cdxAlgProps{
 					Primitive: meta.primitive, ExecutionEnvironment: "software-plain-ram", NistQuantumSecurityLevel: meta.level,

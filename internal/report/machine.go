@@ -135,7 +135,7 @@ func Markdown(w io.Writer, r *model.Report) {
 		p("| `%s` | %d/100 (%s) | %s |\n", t.Name, t.Score, t.Grade, t.Verdict)
 	}
 	for _, t := range r.Targets {
-		if t.Kind == "domain" && len(t.Checks) > 0 {
+		if (t.Kind == "domain" || t.Kind == "ssh") && len(t.Checks) > 0 {
 			p("\n### %s\n\n| Check | Result |\n|---|---|\n", t.Name)
 			for _, c := range t.Checks {
 				label := map[string]string{"pass": "PASS", "fail": "FAIL", "warn": "WARN"}[c.Status]
