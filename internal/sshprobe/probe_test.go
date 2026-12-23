@@ -146,6 +146,24 @@ func TestProbeSntrupOnlyServer(t *testing.T) {
 	}
 }
 
+func TestProbeSanitizesMaliciousBanner(t *testing.T) {
+	h, p := serveSSH(t, standardMockSSH(
+		"SSH-2.0-OpenSSH_10.0\x1b]52;c;ZGF0YQ==\x07\x1b[32mFAKE\x1b[0m",
+		[]string{"mlkem768x25519-sha256"},
+		[]string{"ssh-ed25519"},
+	))
+	r := Probe(context.Background(), h, p, Options{Timeout: 3 * time.Second})
+	if !r.Reachable {
+		t.Fatalf("unreachable: %s", r.Error)
+	}
+	if strings.Contains(r.Banner, "\x1b") || strings.Contains(r.Banner, "\x07") {
+		t.Fatalf("banner retained control/escape characters: %q", r.Banner)
+	}
+	if r.Banner != "SSH-2.0-OpenSSH_10.0FAKE" {
+		t.Errorf("unexpected sanitized banner: %q", r.Banner)
+	}
+}
+
 func TestProbeClassicalWeakServer(t *testing.T) {
 	h, p := serveSSH(t, standardMockSSH(
 		"SSH-2.0-OpenSSH_7.4",

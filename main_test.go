@@ -36,7 +36,7 @@ func TestParseArgsFlagsAnywhere(t *testing.T) {
 
 func TestGitURLDetection(t *testing.T) {
 	yes := []string{"github.com/org/repo", "https://github.com/org/repo", "https://gitlab.com/a/b.git", "git@github.com:a/b.git"}
-	no := []string{"github.com", "example.com", "example.com:443", "https://example.com"}
+	no := []string{"github.com", "example.com", "example.com:443", "https://example.com", "git@-Fcfg:a/b", "git@-V:a/b", "https://-bad/a.git"}
 	for _, s := range yes {
 		if !gitURL.MatchString(s) {
 			t.Errorf("%s should be a git URL", s)
@@ -510,5 +510,36 @@ func TestSSHEndToEnd(t *testing.T) {
 	}
 	if rep2.Targets[0].Score > 59 || rep2.Targets[0].Verdict != "NOT READY" {
 		t.Errorf("classical SSH server should be capped at 59 / NOT READY, got %d / %s", rep2.Targets[0].Score, rep2.Targets[0].Verdict)
+	}
+}
+
+func TestReportSanitizesUntrustedOutput(t *testing.T) {
+	rep := &model.Report{
+		Tool: "pqc-scan", Version: "test",
+		Targets: []model.Target{{
+			Kind: "ssh", Name: "ssh://evil\x1b[31m|`<script>`:22",
+			Score: 59, Grade: "D", Verdict: "NOT READY",
+			Checks: []model.Check{{
+				Name:   "SSH banner",
+				Status: "info",
+				Value:  "SSH-2.0-Evil\x1b]52;c;abc\x07|<img src=x>",
+				Note:   "\x1b[2Jspoof",
+			}},
+		}},
+	}
+	var txt bytes.Buffer
+	report.Text(&txt, rep, report.TextOptions{})
+	if strings.Contains(txt.String(), "\x1b]52;") || strings.Contains(txt.String(), "\x1b[2J") {
+		t.Errorf("text report leaked raw terminal escape sequences:\n%q", txt.String())
+	}
+
+	var md bytes.Buffer
+	report.Markdown(&md, rep)
+	out := md.String()
+	if strings.Contains(out, "<script>") || strings.Contains(out, "<img") || strings.Contains(out, "\x1b") {
+		t.Errorf("markdown report leaked raw HTML or ESC:\n%s", out)
+	}
+	if !strings.Contains(out, "\\|") || !strings.Contains(out, "&lt;img") {
+		t.Errorf("markdown report did not escape table/HTML chars:\n%s", out)
 	}
 }

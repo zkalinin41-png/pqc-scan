@@ -314,7 +314,7 @@ func expandStdin(targets []string) []string {
 	return out
 }
 
-var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[\w.-]+/[\w.-]+(\.git)?/?$|^git@[\w.-]+:[\w./-]+$|^https?://[^\s/]+/\S+\.git$`)
+var gitURL = regexp.MustCompile(`^(https?://)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[A-Za-z0-9_][\w.-]*/[A-Za-z0-9_][\w.-]*(\.git)?/?$|^git@[A-Za-z0-9][\w.-]*:[A-Za-z0-9_./][\w./-]*$|^https?://[A-Za-z0-9][^\s/]*(/\S+\.git)$`)
 
 func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, string) {
 	if cfg.sshMode || strings.HasPrefix(strings.ToLower(t), "ssh://") {
@@ -338,7 +338,12 @@ func scanTarget(ctx context.Context, t string, cfg *config) (model.Target, strin
 		if !strings.Contains(url, "://") && !strings.HasPrefix(url, "git@") {
 			url = "https://" + url
 		}
-		cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--quiet", url, filepath.Join(tmp, "src"))
+		cmd := exec.CommandContext(ctx, "git", "clone",
+			"-c", "core.symlinks=false",
+			"-c", "core.fsmonitor=false",
+			"-c", "protocol.file.allow=never",
+			"-c", "protocol.ext.allow=never",
+			"--depth", "1", "--quiet", "--", url, filepath.Join(tmp, "src"))
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			msg, kind := explainClone(string(out), err)
@@ -519,12 +524,22 @@ func looksLikePath(t string) bool {
 		strings.HasPrefix(t, "~") || strings.HasPrefix(t, ".\\") || (len(t) > 2 && t[1] == ':' && (t[2] == '\\' || t[2] == '/'))
 }
 
+const maxBaselineBytes = 64 << 20
+
 // applyBaseline marks findings that already appear in a previous JSON report.
 // Matching ignores line numbers so unrelated edits don't resurface old findings.
 func applyBaseline(results []model.Target, path string) (int, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("cannot read %s: %v. Pass a JSON report previously written with --json.", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBaselineBytes+1))
+	if err != nil {
+		return 0, fmt.Errorf("cannot read %s: %v. Pass a JSON report previously written with --json.", path, err)
+	}
+	if int64(len(data)) > maxBaselineBytes {
+		return 0, fmt.Errorf("%s exceeds the %d MiB baseline size limit.", path, maxBaselineBytes>>20)
 	}
 	var old model.Report
 	if err := json.Unmarshal(data, &old); err != nil {

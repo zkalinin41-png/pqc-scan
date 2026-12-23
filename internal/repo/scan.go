@@ -5,6 +5,7 @@ package repo
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -177,14 +178,14 @@ func Scan(root string, o Options) ([]model.Finding, *model.RepoStats, error) {
 		if !d.Type().IsRegular() || o.excluded(rel) {
 			return nil
 		}
+		if info, err := d.Info(); err == nil && info.Size() > o.MaxFileBytes {
+			stats.FilesSkipped++
+			return nil
+		}
 		if isManifest(d.Name()) {
 			manifests = append(manifests, p)
 		}
 		if langOf(p) == "" {
-			stats.FilesSkipped++
-			return nil
-		}
-		if info, err := d.Info(); err == nil && info.Size() > o.MaxFileBytes {
 			stats.FilesSkipped++
 			return nil
 		}
@@ -204,7 +205,7 @@ func Scan(root string, o Options) ([]model.Finding, *model.RepoStats, error) {
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				fs := scanFile(root, p)
+				fs := scanFile(root, p, o.MaxFileBytes)
 				mu.Lock()
 				all = append(all, fs...)
 				stats.FilesScanned++
@@ -220,7 +221,7 @@ func Scan(root string, o Options) ([]model.Finding, *model.RepoStats, error) {
 
 	softenHybridDirs(all)
 
-	depFindings, ecos := scanManifests(root, manifests)
+	depFindings, ecos := scanManifests(root, manifests, o.MaxFileBytes)
 	all = append(all, depFindings...)
 	stats.Ecosystems = ecos
 
@@ -250,10 +251,28 @@ var commentOnly = regexp.MustCompile(`^\s*(//|#|\*|/\*|--|;)`)
 // to classical ECDH is often implementing a hybrid, so we soften those hits.
 var pqUse = regexp.MustCompile(`(?i)crypto/mlkem|mlkem\.(GenerateKey|NewEncapsulationKey|NewDecapsulationKey)|\bml_kem|ml-kem-?(512|768|1024)|\bMLKem\b|x-?wing|liboqs|\boqs\.|EVP_PKEY_ML_KEM|crypto\.(encapsulate|decapsulate)\(|kyber(512|768|1024)|@noble/post-quantum`)
 
-func scanFile(root, p string) []model.Finding {
-	data, err := os.ReadFile(p)
-	if err != nil || bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return nil // unreadable or binary
+// readFileLimited reads at most maxBytes from p; if the file exceeds maxBytes
+// it returns nil without allocating unbounded memory.
+func readFileLimited(p string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, nil
+	}
+	return data, nil
+}
+
+func scanFile(root, p string, maxBytes int64) []model.Finding {
+	data, err := readFileLimited(p, maxBytes)
+	if err != nil || data == nil || bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+		return nil // unreadable, oversized, or binary
 	}
 	rel := relPath(root, p)
 	lang := langOf(p)

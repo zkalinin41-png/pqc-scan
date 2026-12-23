@@ -58,15 +58,18 @@ runs:
         FORCE_COLOR: "1"
       run: |
         set +e
-        if [ -n "$BASELINE" ]; then EXTRA="$EXTRA --baseline $BASELINE"; fi
-        # shellcheck disable=SC2086
-        pqc-scan $TARGETS $EXTRA
-        pqc-scan $TARGETS $EXTRA --format md >> "$GITHUB_STEP_SUMMARY"
-        pqc-scan $TARGETS $EXTRA --json -o "$RUNNER_TEMP/pqc.json"
-        if [ -n "$SARIF" ]; then pqc-scan $TARGETS $EXTRA --format sarif -o "$SARIF"; fi
+        set -f
+        read -r -a TARGET_ARR <<< "$TARGETS"
+        EXTRA_ARR=()
+        if [ -n "$EXTRA" ]; then read -r -a EXTRA_ARR <<< "$EXTRA"; fi
+        if [ -n "$BASELINE" ]; then EXTRA_ARR+=(--baseline "$BASELINE"); fi
+        pqc-scan "${TARGET_ARR[@]}" "${EXTRA_ARR[@]}"
+        pqc-scan "${TARGET_ARR[@]}" "${EXTRA_ARR[@]}" --format md >> "$GITHUB_STEP_SUMMARY"
+        pqc-scan "${TARGET_ARR[@]}" "${EXTRA_ARR[@]}" --json -o "$RUNNER_TEMP/pqc.json"
+        if [ -n "$SARIF" ]; then pqc-scan "${TARGET_ARR[@]}" "${EXTRA_ARR[@]}" --format sarif -o "$SARIF"; fi
         echo "score=$(jq -r .summary.score "$RUNNER_TEMP/pqc.json")" >> "$GITHUB_OUTPUT"
         echo "grade=$(jq -r .summary.grade "$RUNNER_TEMP/pqc.json")" >> "$GITHUB_OUTPUT"
         if [ -n "$FAIL_ON" ]; then
-          pqc-scan $TARGETS $EXTRA --fail-on "$FAIL_ON" -q --format json -o /dev/null
+          pqc-scan "${TARGET_ARR[@]}" "${EXTRA_ARR[@]}" --fail-on "$FAIL_ON" -q --format json -o /dev/null
           exit $?
         fi

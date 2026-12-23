@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zkalinin41-png/pqc-scan/internal/ui"
 )
 
 // spinner shows progress on stderr while targets are scanned.
@@ -45,7 +47,7 @@ func newSpinner(on bool) *spinner {
 				}
 				s.mu.Unlock()
 				sort.Strings(names)
-				msg := strings.Join(names, ", ")
+				msg := ui.SanitizeLine(strings.Join(names, ", "))
 				if len(msg) > 60 {
 					msg = msg[:59] + "…"
 				}

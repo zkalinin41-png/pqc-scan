@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zkalinin41-png/pqc-scan/internal/model"
+	"github.com/zkalinin41-png/pqc-scan/internal/ui"
 )
 
 const (
@@ -131,14 +132,14 @@ func Probe(ctx context.Context, host, port string, o Options) *model.SSHResult {
 
 	res.Reachable = true
 	res.HandshakeMillis = time.Since(start).Milliseconds()
-	res.Banner = banner
-	res.KexAlgorithms = ki.kexAlgos
-	res.HostKeyAlgorithms = ki.hostKeyAlgos
+	res.Banner = ui.SanitizeLine(banner)
+	res.KexAlgorithms = sanitizeSlice(ki.kexAlgos)
+	res.HostKeyAlgorithms = sanitizeSlice(ki.hostKeyAlgos)
 
 	for _, name := range PQKexOrder {
 		res.KexSupport[name] = false
 	}
-	for _, alg := range ki.kexAlgos {
+	for _, alg := range res.KexAlgorithms {
 		if IsPQKex(alg) {
 			res.PQKex = append(res.PQKex, alg)
 			res.HybridPQ = true
@@ -266,6 +267,17 @@ func parseKexInitPayload(payload []byte) (*kexInit, error) {
 		kexAlgos:     lists[0],
 		hostKeyAlgos: lists[1],
 	}, nil
+}
+
+func sanitizeSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = ui.SanitizeLine(s)
+	}
+	return out
 }
 
 var ipv6Addr = regexp.MustCompile(`\[[0-9A-Fa-f:]+\]`)

@@ -63,6 +63,40 @@ func TestScanSkipsBinaryHugeFifoAndLongLines(t *testing.T) {
 	}
 }
 
+func TestScanSkipsOversizedManifestAndSymlinkGoFile(t *testing.T) {
+	dir := t.TempDir()
+	hugeReq := "pycrypto==2.6.1\n" + strings.Repeat("# padding\n", 600)
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte(hugeReq), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, stats, err := Scan(dir, Options{MaxFileBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.FilesSkipped == 0 {
+		t.Fatal("oversized manifest should increment FilesSkipped")
+	}
+	if hasRule(fs, "dep-py-pycrypto") {
+		t.Fatalf("oversized manifest must not be scanned: %+v", fs)
+	}
+
+	// Symlinked .go file outside module must not be read by goModuleInfo.
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	if err := os.WriteFile(outside, []byte("package main\nimport \"crypto/tls\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module ex\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(modDir, "link.go")); err == nil {
+		hasMain, usesNet := goModuleInfo(modDir)
+		if hasMain || usesNet {
+			t.Fatalf("goModuleInfo followed symlink: hasMain=%v usesNet=%v", hasMain, usesNet)
+		}
+	}
+}
+
 func TestP256CACertFlaggedLeafIsNot(t *testing.T) {
 	dir := t.TempDir()
 	caPEM := certPEM(t, elliptic.P256(), true, nil, nil, "Repo P256 CA")

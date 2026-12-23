@@ -112,18 +112,22 @@ func baseConfig(host string, o Options) *tls.Config {
 	}
 }
 
-func handshake(ctx context.Context, addr string, cfg *tls.Config, timeout time.Duration) (*tls.ConnectionState, time.Duration, error) {
+func handshake(ctx context.Context, addr string, cfg *tls.Config, timeout time.Duration) (*tls.ConnectionState, string, time.Duration, error) {
 	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: cfg}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
 	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	defer c.Close()
+	remoteIP := ""
+	if raddr, ok := c.RemoteAddr().(*net.TCPAddr); ok && raddr.IP != nil {
+		remoteIP = raddr.IP.String()
+	}
 	st := c.(*tls.Conn).ConnectionState()
-	return &st, time.Since(start), nil
+	return &st, remoteIP, time.Since(start), nil
 }
 
 // Probe runs every handshake for one endpoint.
@@ -136,7 +140,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 
 	// 1. What a modern browser-like client gets. Go 1.26's default
 	//    preferences offer X25519MLKEM768 first, then classical groups.
-	st, dur, err := handshake(ctx, addr, baseConfig(host, o), o.Timeout)
+	st, remoteIP, dur, err := handshake(ctx, addr, baseConfig(host, o), o.Timeout)
 	if err != nil {
 		res.Error, res.ErrorKind = simplifyErr(err)
 		return res
@@ -148,9 +152,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 	res.NegotiatedGroup = GroupName(st.CurveID)
 	res.HybridPQ = IsPQGroup(st.CurveID)
 	res.ALPN = st.NegotiatedProtocol
-	if raddr, err := net.ResolveTCPAddr("tcp", addr); err == nil {
-		res.Address = raddr.IP.String()
-	}
+	res.Address = remoteIP
 	res.Chain = describeChain(st.PeerCertificates, host)
 	res.P256CAs = p256CANames(st.PeerCertificates, host)
 	if !o.Insecure && len(st.PeerCertificates) > 0 {
@@ -169,7 +171,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 			cfg := baseConfig(host, o)
 			cfg.MinVersion = tls.VersionTLS13
 			cfg.CurvePreferences = []tls.CurveID{g.ID}
-			s, _, err := handshake(ctx, addr, cfg, o.Timeout)
+			s, _, _, err := handshake(ctx, addr, cfg, o.Timeout)
 			ok := err == nil && s.CurveID == g.ID
 			mu.Lock()
 			res.GroupSupport[g.Name] = ok
@@ -183,7 +185,7 @@ func Probe(ctx context.Context, host, port string, o Options) *model.TLSResult {
 			cfg := baseConfig(host, o)
 			cfg.MinVersion, cfg.MaxVersion = v, v
 			cfg.CipherSuites = legacySuites()
-			if st, _, err := handshake(ctx, addr, cfg, o.Timeout); err == nil && st.Version == v {
+			if st, _, _, err := handshake(ctx, addr, cfg, o.Timeout); err == nil && st.Version == v {
 				mu.Lock()
 				res.LegacyTLS = append(res.LegacyTLS, tls.VersionName(v))
 				mu.Unlock()

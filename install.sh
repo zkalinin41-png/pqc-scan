@@ -55,7 +55,7 @@ echo "Downloading pqc-scan $VERSION ($os/$arch)..."
 fetch "$base/$file" "$tmp/$file"
 fetch "$base/checksums.txt" "$tmp/checksums.txt"
 
-expected=$(grep " $file\$" "$tmp/checksums.txt" | cut -d' ' -f1)
+expected=$(awk -v f="$file" '$2 == f {print $1; exit}' "$tmp/checksums.txt")
 [ -n "$expected" ] || err "no checksum for $file"
 if command -v sha256sum >/dev/null 2>&1; then
   actual=$(sha256sum "$tmp/$file" | cut -d' ' -f1)
